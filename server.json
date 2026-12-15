@@ -3,7 +3,7 @@
   "name": "io.github.anish632/ground-truth",
   "title": "Ground Truth - Competitive Change Evidence",
   "description": "Track competitor pricing, APIs, and public claims for agents. Three persistent monitors free.",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "remotes": [
     {
       "type": "streamable-http",

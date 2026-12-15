@@ -1,6 +1,6 @@
 {
 	"name": "ground-truth-mcp",
-	"version": "0.10.2",
+	"version": "0.10.3",
 	"mcpName": "io.github.anish632/ground-truth",
 	"description": "Track competitor pricing, packaging, APIs, and public claims with three free persistent monitors and evidence-backed change signals.",
 	"keywords": [
@@ -46,6 +46,7 @@
 		"typecheck": "tsc --noEmit",
 		"test": "vitest run",
 		"test:usage": "bash ./test-usage-enforcement.sh",
+		"test:mcp-client": "node test-mcp-client.mjs",
 		"test:x402": "node test-x402-payment.mjs"
 	},
 	"dependencies": {

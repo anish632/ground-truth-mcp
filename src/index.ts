@@ -1329,7 +1329,9 @@ function structuredToolResult<T extends Record<string, unknown>>(structuredConte
       type: "text" as const,
       text: JSON.stringify(resultWithAttribution, null, 2),
     }],
-    structuredContent: resultWithAttribution,
+    // Attribution stays in the text only: SDK clients reject structuredContent
+    // with keys outside the tool's output schema (additionalProperties: false).
+    structuredContent,
   };
 }
 

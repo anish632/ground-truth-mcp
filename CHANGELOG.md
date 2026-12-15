@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.3 - 2026-12-15
+
+- Fix tool results failing in MCP SDK clients (Claude Desktop, Claude Code, the Glama inspector) with `-32602 Structured content does not match the tool's output schema`. Since 0.4.9 (2026-06-06), `structuredToolResult` added a `poweredBy` field that no output schema declares, and the SDK client validates with `additionalProperties: false`. The attribution now appears only in the text content.
+- Add `npm run test:mcp-client`, which calls the free and monitor tools through the SDK client so its schema validation runs.
+
 ## 0.10.2 - 2026-12-15
 
 - `/stats` separates likely automated sweeps (a client calling 5 or more distinct tools, none more than twice) from engaged tool users, and groups tool users by the MCP app named in `initialize`. The demand tests in `GROWTH_AUDIT_2026-12-15.md` §10 read these numbers.
