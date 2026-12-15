@@ -6,15 +6,15 @@ startCommand:
     properties:
       apiKey:
         type: string
-        title: Team API Key (NOT NEEDED FOR FIRST CALL)
+        title: Watch Key (3 PERSISTENT MONITORS FREE)
         description: >-
-          ACTIVATION FIRST: Use check_endpoint with url=https://example.com with NO API key to verify connection.
-          Only add X-API-Key AFTER successful activation for team features: saved monitors, scheduled checks,
-          evidence history, change reports, and all paid verification tools.
+          Create a free recovery key at /watch for three persistent daily or weekly monitors. Use the same key in
+          X-API-Key for MCP and upgrade that workspace only for hourly checks, more sources, and higher quotas.
         default: ""
     required: []
 quickStart:
-  tool: check_endpoint
+  tool: preview_monitor
   example:
-    url: "https://example.com"
-  description: "15-SECOND ACTIVATION: Use check_endpoint with url=https://example.com. No signup, no API key, just works. Expect JSON response with url, accessible, status, contentType, and responseTimeMs."
+    target_type: "pricing_page"
+    target_value: "https://stripe.com/pricing"
+  description: "Use preview_monitor for a baseline, then create a free watch key at /watch to persist three daily or weekly monitors before upgrading."

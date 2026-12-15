@@ -8,20 +8,21 @@
     "endpoint-checking",
     "verification",
     "fact-checking",
-    "first-tool-call",
-    "15-second",
-    "no-signup",
-    "no-api-key",
-    "activation",
+    "preflight",
+    "api-validation",
+    "security-headers",
+    "claim-support",
+    "pass-warn-fail",
     "monitors",
     "change-detection"
   ],
-  "description": "15-SECOND ACTIVATION: Copy config, paste prompt 'Use Ground Truth check_endpoint with url=https://example.com'. No signup, no API key, free forever. Paid plans for automated monitors, change alerts, and team evidence workflows.",
+  "description": "Competitive change evidence for B2B SaaS teams and agents. Track pricing, packaging, APIs, and public claims with three persistent daily monitors free.",
   "quickStart": {
-    "tool": "check_endpoint",
+    "tool": "preview_monitor",
     "example": {
-      "url": "https://example.com"
+      "target_type": "pricing_page",
+      "target_value": "https://stripe.com/pricing"
     },
-    "description": "15-SECOND TEST: Use check_endpoint with url=https://example.com. Expect JSON with url, accessible, status, contentType, responseTimeMs. NO API KEY NEEDED."
+    "description": "Use preview_monitor for a live baseline, then create a free watch key at /watch to persist up to three daily or weekly monitors before upgrading."
   }
 }

@@ -5,6 +5,8 @@ import {
   FREE_MONITOR_LIMIT,
   FREE_MONITOR_MONTHLY_QUOTA,
   FREE_TOOLS,
+  FREE_TRIAL_LIMITS,
+  GateDenial,
   MONITOR_TOOLS,
   PAID_PLAN_ORDER,
   PAID_PLANS,
@@ -16,6 +18,7 @@ import {
   getSecurityHeaderVerdict,
   isSyntheticMcpClientIdentifier,
   isSyntheticToolName,
+  mcpGateResult,
   normalizeAnalyticsEventName,
   normalizeCheckoutFunnel,
   resolvePaidPlanId,
@@ -26,7 +29,7 @@ import {
 
 describe("Ground Truth product contract", () => {
   it("keeps the existing MCP tool families and publishes the preflight tool", () => {
-    expect(SERVER_VERSION).toBe("0.9.0");
+    expect(SERVER_VERSION).toBe("0.10.0");
     expect(FREE_MONITOR_LIMIT).toBe(3);
     expect(FREE_MONITOR_MONTHLY_QUOTA).toBe(100);
     expect(FREE_TOOLS).toEqual(expect.arrayContaining([
@@ -293,5 +296,50 @@ describe("annual billing", () => {
   it("gives every paid tier a distinct annual Stripe price env key", () => {
     const annualKeys = PAID_PLAN_ORDER.map(id => PAID_PLANS[id].stripePriceEnvKeyAnnual);
     expect(new Set(annualKeys).size).toBe(annualKeys.length);
+  });
+});
+
+describe("free trial allowances", () => {
+  it("only meters paid tools that the gateway also routes through the free path", () => {
+    expect(FREE_TRIAL_LIMITS).toEqual({ verify_claim: 5, check_pricing: 5 });
+    for (const tool of Object.keys(FREE_TRIAL_LIMITS)) {
+      expect(FREE_TOOLS).toContain(tool);
+      expect(PAID_TOOLS).toContain(tool);
+    }
+  });
+
+  it("treats any tool name the server does not expose as a synthetic probe", () => {
+    for (const probe of ["__verifymcp_auth_probe_abc123__", "__radial_auth_probe__", "__nonexistent_tool__", "mcp_check_probe_nonexistent_tool"]) {
+      expect(isSyntheticToolName(probe)).toBe(true);
+    }
+    for (const tool of [...FREE_TOOLS, ...PAID_TOOLS, ...MONITOR_TOOLS]) {
+      expect(isSyntheticToolName(tool)).toBe(false);
+    }
+    expect(isSyntheticToolName(null)).toBe(false);
+  });
+});
+
+describe("MCP gate results", () => {
+  it("returns a denial as an in-band tool error the agent can read, not a transport error", async () => {
+    const denial = new GateDenial(401, "missing_api_key", "Tool 'list_monitors' requires a free watch key or paid API key.", {
+      tool: "list_monitors",
+      nextAction: "Create a free watch key, then retry with it.",
+      startFreeUrl: "https://example.test/watch",
+      connectKey: "Attach the key as the X-API-Key header.",
+    });
+    const response = mcpGateResult(denial, 7, "session-1");
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("mcp-session-id")).toBe("session-1");
+    const body = await response.json() as { id: number; result: { isError: boolean; content: { type: string; text: string }[] } };
+    expect(body.id).toBe(7);
+    expect(body.result.isError).toBe(true);
+    expect(body.result.content[0].text.split("\n")).toEqual([
+      "Tool 'list_monitors' requires a free watch key or paid API key.",
+      "Create a free watch key, then retry with it.",
+      "Start free, no card: https://example.test/watch",
+      "Attach the key as the X-API-Key header.",
+    ]);
+    expect(JSON.parse(body.result.content[1].text)).toMatchObject({ error: "missing_api_key", status: 401, tool: "list_monitors" });
   });
 });

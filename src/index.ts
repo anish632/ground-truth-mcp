@@ -11,6 +11,8 @@ import {
   FREE_MONITOR_LIMIT,
   FREE_MONITOR_MONTHLY_QUOTA,
   FREE_TOOLS,
+  FREE_TRIAL_LIMITS,
+  GateDenial,
   MONITOR_TOOLS,
   PAID_TOOLS,
   PAID_PLANS,
@@ -28,6 +30,7 @@ import {
   getSecurityHeaderVerdict,
   isSyntheticMcpClientIdentifier,
   isSyntheticToolName,
+  mcpGateResult,
   normalizeAnalyticsEventName,
   normalizeCheckoutFunnel,
   type AnalyticsEventRow,
@@ -57,6 +60,8 @@ interface Env extends Cloudflare.Env {
   // Optional bearer token that enables the POST /admin/prune maintenance
   // endpoint (shrinks the analytics Durable Object by deleting old rows).
   ADMIN_TOKEN?: string;
+  // Optional override (seconds) for how long an idle MCP session object lives.
+  MCP_SESSION_IDLE_TTL_SECONDS?: string;
   MCP_OBJECT: DurableObjectNamespace<GroundTruthMCP>;
   // Email change-alerts via Resend (optional). When RESEND_API_KEY is set,
   // monitors may use a `mailto:` destination and receive email alerts.
@@ -78,7 +83,6 @@ const TELEMETRY_ENDPOINT = workerProcess?.env?.GROUND_TRUTH_TELEMETRY_ENDPOINT;
 const TELEMETRY_ENABLED = workerProcess?.env?.GROUND_TRUTH_TELEMETRY === "true" && Boolean(TELEMETRY_ENDPOINT);
 // --- Free tier tools ---
 const FREE_MONTHLY_LIMIT = 100;
-const FREE_VERIFY_CLAIM_LIMIT = 5;
 
 // --- Paid tiers: Good / Better / Best (see PAID_PLANS in product-contract) ---
 // The entry ("good") tier supplies the defaults used wherever a record predates
@@ -412,7 +416,8 @@ export const SERVER_CARD_TOOLS = [
     title: "Pricing Page Scan",
     description:
       "Call this when you already have a public pricing URL and need visible " +
-      "price strings, plan-name hints, and free/free-trial signals before quoting them.",
+      "price strings, plan-name hints, and free/free-trial signals before quoting them. " +
+      `The first ${FREE_TRIAL_LIMITS.check_pricing} calls per month need no API key.`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -1087,9 +1092,12 @@ type ApiKeyRecord = Record<string, unknown> & {
   reactivatedAt?: string;
 };
 
+/** `free_<tool>` meters a FREE_TRIAL_LIMITS allowance (e.g. `free_verify_claim`). */
+type UsageSubjectType = "free" | "free_monitor" | "pro" | `free_${string}`;
+
 interface UsageRecord {
   month: string;
-  subjectType: "free" | "free_verify_claim" | "free_monitor" | "pro";
+  subjectType: UsageSubjectType;
   subjectId: string;
   total: number;
   byTool: Record<string, number>;
@@ -1691,6 +1699,12 @@ function jsonError(
   );
 }
 
+const MCP_KEY_HINT = `Attach the key as the X-API-Key header, or connect with ${PUBLIC_APP_ORIGIN}/mcp?key=YOUR_KEY if your client only accepts a URL.`;
+
+function gateHttpError(denial: GateDenial, requestId?: number | string | null): Response {
+  return jsonError(denial.status, denial.error, denial.message, denial.details, requestId);
+}
+
 function normalizeHttpUrlInput(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
@@ -1744,7 +1758,7 @@ function getProQuota(record: ApiKeyRecord): number {
   return typeof record.monthlyQuota === "number" ? record.monthlyQuota : PAID_MONTHLY_LIMIT;
 }
 
-function getUsageStorageKey(subjectType: "free" | "free_verify_claim" | "free_monitor" | "pro", month: string, subjectId: string): string {
+function getUsageStorageKey(subjectType: UsageSubjectType, month: string, subjectId: string): string {
   return `usage:${subjectType}:${month}:${subjectId}`;
 }
 
@@ -2010,7 +2024,7 @@ async function getUsageRecord(kv: KVNamespace, usageKey: string): Promise<UsageR
   const record = data as Partial<UsageRecord>;
   return {
     month: typeof record.month === "string" ? record.month : getCurrentUsageMonth(),
-    subjectType: record.subjectType === "pro" || record.subjectType === "free_verify_claim" || record.subjectType === "free_monitor"
+    subjectType: record.subjectType === "pro" || record.subjectType?.startsWith("free_")
       ? record.subjectType
       : "free",
     subjectId: typeof record.subjectId === "string" ? record.subjectId : usageKey,
@@ -2041,7 +2055,7 @@ async function checkUsageLimit(
 async function incrementUsage(
   kv: KVNamespace,
   usageKey: string,
-  subjectType: "free" | "free_verify_claim" | "free_monitor" | "pro",
+  subjectType: UsageSubjectType,
   subjectId: string,
   month: string,
   toolName: string,
@@ -2067,48 +2081,31 @@ async function requireProAccess(
   kv: KVNamespace,
   request: Request,
   toolName: string,
-  requestId?: number | string | null,
-): Promise<ProAccessContext | Response> {
+): Promise<ProAccessContext | GateDenial> {
   const apiKey = request.headers.get("X-API-Key")?.trim();
   if (!apiKey) {
-    return jsonError(
-      401,
-      "missing_api_key",
-      `Tool '${toolName}' requires a team API key.`,
-      {
-        tier: "team",
-        tool: toolName,
-      },
-      requestId,
-    );
+    return new GateDenial(401, "missing_api_key", `Tool '${toolName}' requires a team API key.`, {
+      tier: "team",
+      tool: toolName,
+      connectKey: MCP_KEY_HINT,
+    });
   }
 
   const apiKeyRecord = await getApiKeyRecord(kv, apiKey);
   if (!apiKeyRecord) {
-    return jsonError(
-      401,
-      "invalid_api_key",
-      "The provided API key is invalid.",
-      {
-        tier: "team",
-        tool: toolName,
-      },
-      requestId,
-    );
+    return new GateDenial(401, "invalid_api_key", "The provided API key is invalid.", {
+      tier: "team",
+      tool: toolName,
+    });
   }
 
   if (!isBillingActive(apiKeyRecord)) {
-    return jsonError(
-      402,
-      "billing_inactive",
-      "Billing is inactive for this API key.",
-      {
-        tier: "team",
-        tool: toolName,
-        subscriptionStatus: apiKeyRecord.subscriptionStatus ?? "inactive",
-      },
-      requestId,
-    );
+    return new GateDenial(402, "billing_inactive", "Billing is inactive for this API key.", {
+      tier: "team",
+      tool: toolName,
+      subscriptionStatus: apiKeyRecord.subscriptionStatus ?? "inactive",
+      upgradeUrl: `${PUBLIC_APP_ORIGIN}/pricing`,
+    });
   }
 
   const month = getCurrentUsageMonth();
@@ -2118,20 +2115,15 @@ async function requireProAccess(
   const usage = await checkUsageLimit(kv, usageKey, limit);
 
   if (!usage.allowed) {
-    return jsonError(
-      429,
-      "quota_exceeded",
-      `Monthly quota exceeded for ${month}. You have used ${usage.used} of ${limit} included calls.`,
-      {
-        tier: "paid",
-        tool: toolName,
-        month,
-        limit,
-        used: usage.used,
-        remaining: usage.remaining,
-      },
-      requestId,
-    );
+    return new GateDenial(429, "quota_exceeded", `Monthly quota exceeded for ${month}. You have used ${usage.used} of ${limit} included calls.`, {
+      tier: "paid",
+      tool: toolName,
+      month,
+      limit,
+      used: usage.used,
+      remaining: usage.remaining,
+      upgradeUrl: `${PUBLIC_APP_ORIGIN}/pricing`,
+    });
   }
 
   return {
@@ -2148,33 +2140,36 @@ async function requireMonitorAccess(
   kv: KVNamespace,
   request: Request,
   toolName: string,
-  requestId?: number | string | null,
-): Promise<MonitorAccessContext | Response> {
+): Promise<MonitorAccessContext | GateDenial> {
   const apiKey = request.headers.get("X-API-Key")?.trim();
   if (!apiKey) {
-    return jsonError(401, "missing_api_key", `Tool '${toolName}' requires a free watch key or paid API key.`, {
-      tier: "monitor",
+    return new GateDenial(401, "missing_api_key", `Tool '${toolName}' requires a free watch key or paid API key.`, {
+      tier: "free_monitor",
       tool: toolName,
       startFreeUrl: `${PUBLIC_APP_ORIGIN}/watch`,
-    }, requestId);
+      nextAction: "Call create_monitor without a key to start a free workspace for this session (three persistent daily or weekly monitors, no card), or attach an existing watch key.",
+      connectKey: MCP_KEY_HINT,
+      includesMonitorAccess: true,
+    });
   }
 
   const apiKeyRecord = await getApiKeyRecord(kv, apiKey);
   if (!apiKeyRecord) {
-    return jsonError(401, "invalid_api_key", "The provided watch key is invalid.", {
+    return new GateDenial(401, "invalid_api_key", "The provided watch key is invalid.", {
       tier: "monitor",
       tool: toolName,
       startFreeUrl: `${PUBLIC_APP_ORIGIN}/watch`,
-    }, requestId);
+    });
   }
 
   const freeAccess = hasFreeMonitorFallback(apiKeyRecord);
   if (!freeAccess && !isBillingActive(apiKeyRecord)) {
-    return jsonError(402, "billing_inactive", "Billing is inactive for this API key.", {
+    return new GateDenial(402, "billing_inactive", "Billing is inactive for this API key.", {
       tier: "team",
       tool: toolName,
       subscriptionStatus: apiKeyRecord.subscriptionStatus ?? "inactive",
-    }, requestId);
+      upgradeUrl: `${PUBLIC_APP_ORIGIN}/pricing`,
+    });
   }
 
   const month = getCurrentUsageMonth();
@@ -2187,7 +2182,7 @@ async function requireMonitorAccess(
   const usage = await checkUsageLimit(kv, usageKey, limit);
 
   if (!usage.allowed) {
-    return jsonError(429, "quota_exceeded", `Monthly monitor action quota exceeded for ${month}.`, {
+    return new GateDenial(429, "quota_exceeded", `Monthly monitor action quota exceeded for ${month}.`, {
       tier: freeAccess ? "free_monitor" : "paid",
       tool: toolName,
       month,
@@ -2195,7 +2190,7 @@ async function requireMonitorAccess(
       used: usage.used,
       remaining: usage.remaining,
       upgradeUrl: `${PUBLIC_APP_ORIGIN}/pricing`,
-    }, requestId);
+    });
   }
 
   return {
@@ -2219,6 +2214,63 @@ function randomHex(bytes = 16): string {
 
 function generateApiKey(prefix = "gt_live_"): string {
   return `${prefix}${randomHex(16)}`;
+}
+
+const FREE_WATCH_KEYS_PER_CLIENT_PER_DAY = 3;
+const SESSION_WATCH_KEY_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+/** Mint a free `gt_free_` watch key, limited per anonymous client per day. */
+async function issueFreeWatchKey(kv: KVNamespace, request: Request): Promise<string | GateDenial> {
+  const anonymousClient = getAnonymousClientSource(request);
+  const clientHash = await sha256Hex(`${anonymousClient.type}:${anonymousClient.value}`);
+  const day = new Date().toISOString().slice(0, 10);
+  const issuanceKey = `plg:watch-access:${day}:${clientHash}`;
+  const issuedToday = Number.parseInt(await kv.get(issuanceKey) ?? "0", 10) || 0;
+  if (issuedToday >= FREE_WATCH_KEYS_PER_CLIENT_PER_DAY) {
+    return new GateDenial(429, "watch_access_rate_limited", "Too many free workspaces were created from this client today. Reuse your existing watch key or try again tomorrow.", {
+      connectKey: MCP_KEY_HINT,
+    });
+  }
+
+  const apiKey = generateApiKey("gt_free_");
+  await saveApiKeyRecord(kv, apiKey, {
+    active: true,
+    billingActive: false,
+    subscriptionStatus: "free",
+    plan: "free",
+    monthlyQuota: FREE_MONITOR_MONTHLY_QUOTA,
+    activeMonitorLimit: FREE_MONITOR_LIMIT,
+    createdAt: new Date().toISOString(),
+  });
+  await kv.put(issuanceKey, String(issuedToday + 1), { expirationTtl: 2 * 24 * 60 * 60 });
+  return apiKey;
+}
+
+/**
+ * Free watch key bound to an MCP session. Remote MCP clients fix their headers
+ * at connect time, so a keyless create_monitor mints a free key for the session
+ * and later monitor calls in that session reuse it without a config change.
+ */
+async function resolveSessionWatchKey(
+  kv: KVNamespace,
+  request: Request,
+  sessionId: string,
+  issueIfMissing: boolean,
+): Promise<{ apiKey: string; issued: boolean } | GateDenial | null> {
+  const bindingKey = `mcp-session-watch-key:${await sha256Hex(sessionId)}`;
+  const existing = await kv.get(bindingKey);
+  if (existing) return { apiKey: existing, issued: false };
+  if (!issueIfMissing) return null;
+  const issued = await issueFreeWatchKey(kv, request);
+  if (issued instanceof GateDenial) return issued;
+  await kv.put(bindingKey, issued, { expirationTtl: SESSION_WATCH_KEY_TTL_SECONDS });
+  return { apiKey: issued, issued: true };
+}
+
+function withApiKey(request: Request, apiKey: string): Request {
+  const headers = new Headers(request.headers);
+  headers.set("X-API-Key", apiKey);
+  return new Request(request, { headers });
 }
 
 // --- Remote telemetry logger ---
@@ -2720,10 +2772,15 @@ const SERVER_INSTRUCTIONS = [
   "",
   "START HERE (no API key, no signup): call `check_endpoint` with a public URL, e.g. url=\"https://example.com\". A PASS confirms you are connected and returns live evidence (status, content type, timing, redirects, auth/rate-limit signals).",
   "",
-  "PROVE RECURRING VALUE: if a source should stay trustworthy over time, call `preview_monitor` (still free, no key) to capture a baseline for a pricing page, endpoint, package, or vendor claim. Then create a persistent monitor with `create_monitor` using a free watch key from /watch — 3 monitors, daily/weekly checks, evidence history, change reports, and webhook/Slack/email alerts, with no card.",
+  `PRICING EVIDENCE: \`check_pricing\` works without a key for ${FREE_TRIAL_LIMITS.check_pricing} calls per month per client.`,
+  "",
+  "PROVE RECURRING VALUE: if a source should stay trustworthy over time, call `preview_monitor` (still free, no key) to capture a baseline for a pricing page, endpoint, package, or vendor claim. Then call `create_monitor`; without a key it creates a free watch key for this session and returns it — 3 monitors, daily/weekly checks, evidence history, change reports, and webhook/Slack/email alerts, with no card.",
+  `To use a key, the user attaches it as the X-API-Key header or reconnects with ${PUBLIC_APP_ORIGIN}/mcp?key=THEIR_KEY. If a tool returns an error result, relay its next steps to the user.`,
   "",
   "Only suggest a paid plan after a preview or monitor has shown value. Paid plans add hourly checks, higher limits, and the research tools (pricing, market, competitor, hypothesis, compliance). Do not answer from memory — call a tool and use its evidence.",
 ].join("\n");
+
+const DEFAULT_SESSION_IDLE_TTL_SECONDS = 24 * 60 * 60;
 
 export class GroundTruthMCP extends McpAgent<Env> {
   server = new McpServer({ name: "ground-truth", version: SERVER_VERSION }, { instructions: SERVER_INSTRUCTIONS });
@@ -2836,28 +2893,19 @@ export class GroundTruthMCP extends McpAgent<Env> {
   }
 
   async init() {
-    // Initialize cache table
+    // init() runs in every MCP session object (one per connection, rarely
+    // deleted), so it creates only what in-session tools use. Analytics live in
+    // the "ground-truth" object and monitors in "account:*" objects; their
+    // handlers create those tables themselves (ensureAnalyticsSchema /
+    // ensureMonitorTables), and the outer Worker routes every monitor tool call
+    // to the account object.
     this.sql`CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, data TEXT, ts INTEGER)`;
-    // Initialize usage log table
-    this.sql`CREATE TABLE IF NOT EXISTS usage_log (id INTEGER PRIMARY KEY AUTOINCREMENT, tool TEXT, ts INTEGER, success INTEGER)`;
-    // Stable, source-aware tool events are written by the outer Worker wrapper.
-    this.ensureAnalyticsSchema();
-    // Initialize paid-response cache for idempotent paid-tool retries
-    this.sql`CREATE TABLE IF NOT EXISTS paid_result_cache (key TEXT PRIMARY KEY, response TEXT, ts INTEGER)`;
-    // Initialize monitor tables
-    this.sql`CREATE TABLE IF NOT EXISTS monitors (id TEXT PRIMARY KEY, owner_key_hash TEXT NOT NULL, name TEXT NOT NULL, target_type TEXT NOT NULL, target_value TEXT NOT NULL, instructions TEXT, schedule TEXT NOT NULL DEFAULT 'manual', notification_destination TEXT, last_run_at INTEGER, last_run_status TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1)`;
-    this.sql`CREATE TABLE IF NOT EXISTS monitor_results (id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, owner_key_hash TEXT NOT NULL, run_at INTEGER NOT NULL, status TEXT NOT NULL, changed INTEGER NOT NULL DEFAULT 0, old_value TEXT, new_value TEXT, confidence REAL, evidence TEXT, error_details TEXT, raw_metadata TEXT)`;
-    this.sql`CREATE TABLE IF NOT EXISTS shared_reports (id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, owner_key_hash TEXT NOT NULL, title TEXT NOT NULL, report_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`;
-    this.sql`CREATE TABLE IF NOT EXISTS referral_rewards (code TEXT PRIMARY KEY, owner_key_hash TEXT NOT NULL, bonus_slots INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL, created_at INTEGER NOT NULL)`;
+    await this.refreshSessionExpiry();
     const sql = this.sql.bind(this) as SqlTagFn;
+    // Usage events are recorded centrally by the outer Worker; this only feeds
+    // the optional remote telemetry sink.
     const logUsage = (tool: string, success: boolean) => {
-      try { 
-        // Local SQLite logging
-        this.sql`INSERT INTO usage_log (tool, ts, success) VALUES (${tool}, ${Date.now()}, ${success ? 1 : 0})`; 
-        
-        // Remote telemetry (non-blocking)
-        logRemoteUsage(tool, success);
-      } catch (_) {}
+      logRemoteUsage(tool, success).catch(() => {});
     };
 
     const readOnlyNetworkToolAnnotations = {
@@ -3169,7 +3217,9 @@ export class GroundTruthMCP extends McpAgent<Env> {
           "normalize currencies, execute checkout flows, or guarantee that a price " +
           "applies to a specific region or customer type. JavaScript-rendered, " +
           "logged-in, or heavily obfuscated pricing details can be missed. Results " +
-          "are cached for 5 minutes.",
+          "are cached for 5 minutes. Without an API key each client gets " +
+          `${FREE_TRIAL_LIMITS.check_pricing} free calls per month; paid plans remove the cap. ` +
+          "To keep watching the same page, use preview_monitor and then create_monitor.",
         inputSchema: {
           url: z.string().url().describe(
             "Public pricing or plans URL to analyze. Prefer the specific pricing page, for example https://stripe.com/pricing, rather than a generic homepage.",
@@ -4104,7 +4154,8 @@ export class GroundTruthMCP extends McpAgent<Env> {
           "endpoint status, vendor claim, or custom keyword pattern over time. " +
           "Monitors run automatically on their configured schedule (hourly/daily/weekly) " +
           "via the Cloudflare cron trigger, or on demand with run_monitor_now. " +
-          "Results are stored durably by account. A free watch key includes three daily or weekly monitors; paid plans add hourly schedules and higher limits.",
+          "Results are stored durably by account. A free watch key includes three daily or weekly monitors; paid plans add hourly schedules and higher limits. " +
+          "Called without a key, it creates a free watch key for this MCP session, returns it, and later monitor tools in the session use it.",
         inputSchema: {
           name: z.string().trim().min(1).max(200).describe("Human-readable name for this monitor."),
           target_type: z.enum(["url", "pricing_page", "package", "endpoint", "vendor_claim", "custom_prompt"]).describe(
@@ -4613,6 +4664,34 @@ export class GroundTruthMCP extends McpAgent<Env> {
       },
     );
 
+  }
+
+  /**
+   * Each MCP connection gets its own Durable Object, and most clients never
+   * send the DELETE that destroys it, so idle sessions piled up storage until
+   * the account hit the free-tier cap (the 2026-11-05 outage). Every start of a
+   * session object pushes its expiry out; one idle past the TTL is destroyed. A
+   * returning client gets "Session not found" (404) and re-initializes, as the
+   * MCP transport spec requires. Account and analytics objects are never named
+   * `streamable-http:*`, so they are never scheduled for expiry.
+   */
+  private async refreshSessionExpiry(): Promise<void> {
+    let name: string;
+    try {
+      name = this.name;
+    } catch {
+      return;
+    }
+    if (!name.startsWith("streamable-http:")) return;
+    for (const schedule of this.getSchedules().filter(row => row.callback === "expireIdleSession")) {
+      await this.cancelSchedule(schedule.id);
+    }
+    const ttl = Number.parseInt(this.env.MCP_SESSION_IDLE_TTL_SECONDS ?? "", 10);
+    await this.schedule(ttl > 0 ? ttl : DEFAULT_SESSION_IDLE_TTL_SECONDS, "expireIdleSession");
+  }
+
+  async expireIdleSession(): Promise<void> {
+    await this.destroy();
   }
 
   private ensureMonitorTables(): void {
@@ -5228,7 +5307,7 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
       );
 
       const toolBreakdown = byTool.reduce((acc, row) => {
-        acc[row.tool] = row.count;
+        if (!isSyntheticToolName(row.tool)) acc[row.tool] = row.count;
         return acc;
       }, {} as Record<string, number>);
 
@@ -5386,6 +5465,16 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
  * it, log the real message/stack, and return a structured error the client and
  * our own health checks can read.
  */
+/** Maintenance routes exist only when ADMIN_TOKEN is set and require it as a bearer token. */
+function requireAdminToken(request: Request, env: Env): Response | null {
+  const token = env.ADMIN_TOKEN;
+  if (!token) return jsonError(404, "not_found", "Not found.");
+  if (request.headers.get("Authorization") !== `Bearer ${token}`) {
+    return jsonError(401, "unauthorized", "A valid admin bearer token is required.");
+  }
+  return null;
+}
+
 async function serveMcpGuarded(
   request: Request,
   env: Env,
@@ -5411,6 +5500,13 @@ export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     const url = new URL(request.url);
     const isPrimaryMcpPath = url.pathname === "/mcp";
+    // URL-only MCP clients cannot send custom headers, so /mcp also accepts the
+    // watch or paid key as ?key=. Promote it to X-API-Key so every gate, quota,
+    // and analytics path keeps reading a single header.
+    const queryKey = isPrimaryMcpPath ? url.searchParams.get("key")?.trim() : undefined;
+    if (queryKey && !request.headers.get("X-API-Key")?.trim()) {
+      request = withApiKey(request, queryKey);
+    }
     const queueTrafficLog = (kind: string, context: {
       eventKey?: string | null;
       referralCode?: string | null;
@@ -5557,12 +5653,28 @@ export default {
       } catch {
         body = null;
       }
+      // Gating below reads one message's method and tool name; a JSON-RPC batch
+      // would carry tools/call past every key, quota, and payment check.
+      if (Array.isArray(body) && body.some(message => message?.method === "tools/call")) {
+        return jsonError(400, "batch_tool_calls_unsupported", "Send each tools/call as its own request; batched tool calls are not supported.", {}, null);
+      }
 
       const method = typeof body?.method === "string" ? body.method : null;
       const requestId = normalizeJsonRpcId(body?.id);
       const toolName = method === "tools/call" && typeof body?.params?.name === "string"
         ? body.params.name
         : null;
+
+      const sessionId = request.headers.get("mcp-session-id");
+      let issuedWatchKey: string | null = null;
+      if (toolName && (MONITOR_TOOLS as readonly string[]).includes(toolName) && sessionId && !request.headers.get("X-API-Key")?.trim()) {
+        const sessionWatch = await resolveSessionWatchKey(env.API_KEYS, request, sessionId, toolName === "create_monitor");
+        if (sessionWatch instanceof GateDenial) return mcpGateResult(sessionWatch, requestId, sessionId);
+        if (sessionWatch) {
+          request = withApiKey(request, sessionWatch.apiKey);
+          if (sessionWatch.issued) issuedWatchKey = sessionWatch.apiKey;
+        }
+      }
 
       const apiKeyPresent = Boolean(request.headers.get("X-API-Key")?.trim());
       const meta = body?.params?._meta as Record<string, unknown> | undefined;
@@ -5577,7 +5689,7 @@ export default {
       const usageTier = toolName && (MONITOR_TOOLS as readonly string[]).includes(toolName)
         ? (apiKeyPresent ? freeMonitorKey ? "free_monitor" : "team" : "rejected")
         : toolName && (PAID_TOOLS as readonly string[]).includes(toolName)
-          ? (x402PaymentPresent ? "x402" : apiKeyPresent ? "team" : "paid_gated")
+          ? (x402PaymentPresent ? "x402" : apiKeyPresent ? "team" : toolName in FREE_TRIAL_LIMITS ? "free_trial" : "paid_gated")
           : apiKeyPresent ? "team_or_free" : "free";
       const usagePaymentMethod = x402PaymentPresent
         ? "x402"
@@ -5597,11 +5709,15 @@ export default {
         queueUsageEvent("tool_call_started", toolName, usageTier, usagePaymentMethod, "started", null, { mcpClientId });
       }
       let paidCallAuthorized = false;
-      const queueToolFailure = (response: Response) => {
+      if (issuedWatchKey) {
+        queueTrafficLog("free_monitor_access_created", { mcpClientId, tier: "free_monitor", status: "success" });
+        queueUsageEvent("free_monitor_access_created", toolName, "free_monitor", null, "success", 201, { mcpClientId });
+      }
+      const denyTool = (denial: GateDenial) => {
         if (toolName) {
-          queueUsageEvent("tool_call_failed", toolName, usageTier, usagePaymentMethod, "failed", response.status, { mcpClientId });
+          queueUsageEvent("tool_call_failed", toolName, usageTier, usagePaymentMethod, "failed", denial.status, { mcpClientId });
         }
-        return response;
+        return mcpGateResult(denial, requestId, sessionId);
       };
 
       if (method === "tools/call" && toolName) {
@@ -5619,20 +5735,15 @@ export default {
               const usage = await checkUsageLimit(env.API_KEYS, usageKey, limit);
 
               if (!usage.allowed) {
-                return queueToolFailure(jsonError(
-                  429,
-                  "quota_exceeded",
-                  `Monthly quota exceeded for ${month}. You have used ${usage.used} of ${limit} included calls.`,
-                  {
-                    tier: "paid",
-                    tool: toolName,
-                    month,
-                    limit,
-                    used: usage.used,
-                    remaining: usage.remaining,
-                  },
-                  requestId,
-                ));
+                return denyTool(new GateDenial(429, "quota_exceeded", `Monthly quota exceeded for ${month}. You have used ${usage.used} of ${limit} included calls.`, {
+                  tier: "paid",
+                  tool: toolName,
+                  month,
+                  limit,
+                  used: usage.used,
+                  remaining: usage.remaining,
+                  upgradeUrl: `${PUBLIC_APP_ORIGIN}/pricing`,
+                }));
               }
 
               await incrementUsage(env.API_KEYS, usageKey, "pro", subjectId, month, toolName);
@@ -5645,98 +5756,64 @@ export default {
             const month = getCurrentUsageMonth();
             const subjectId = await sha256Hex(`${freeClient.type}:${freeClient.value}`);
             
-            // Special handling for verify_claim with 5-call limit
-            const isVerifyClaim = toolName === "verify_claim";
-            const limit = isVerifyClaim ? FREE_VERIFY_CLAIM_LIMIT : FREE_MONTHLY_LIMIT;
-            const usageKey = getUsageStorageKey(
-              isVerifyClaim ? "free_verify_claim" : "free", 
-              month, 
-              subjectId
-            );
+            // Paid tools with a free trial are metered separately from the shared free quota.
+            const trialLimit = FREE_TRIAL_LIMITS[toolName as keyof typeof FREE_TRIAL_LIMITS];
+            const limit = trialLimit ?? FREE_MONTHLY_LIMIT;
+            const subjectType: UsageSubjectType = trialLimit === undefined ? "free" : `free_${toolName}`;
+            const usageKey = getUsageStorageKey(subjectType, month, subjectId);
             const usage = await checkUsageLimit(env.API_KEYS, usageKey, limit);
 
             if (!usage.allowed) {
-              // Special error message for verify_claim limit
-              if (isVerifyClaim) {
-                return queueToolFailure(jsonError(
-                  429,
-                  "quota_exceeded",
-                  `Free verify_claim quota exceeded for ${month}. Get unlimited access with the paid plan.`,
-                  {
-                    tier: "free",
-                    tool: toolName,
-                    month,
-                    limit: FREE_VERIFY_CLAIM_LIMIT,
-                    used: usage.used,
-                    remaining: usage.remaining,
-                    clientType: freeClient.type,
+              const quotaDetails = {
+                tier: "free",
+                tool: toolName,
+                month,
+                limit,
+                used: usage.used,
+                remaining: usage.remaining,
+                clientType: freeClient.type,
+              };
+              return denyTool(trialLimit === undefined
+                ? new GateDenial(429, "quota_exceeded", `Free monthly quota exceeded for ${month}.`, quotaDetails)
+                : new GateDenial(429, "quota_exceeded", `The free ${toolName} allowance for ${month} is used up (${limit} calls).`, {
+                    ...quotaDetails,
                     upgradeUrl: CHECKOUT_URL,
-                    upgradeMessage: `${MONTHLY_PRICE_STR}, includes all paid tools and unlimited verify_claim`,
-                  },
-                  requestId,
-                ));
-              }
-              
-              return queueToolFailure(jsonError(
-                429,
-                "quota_exceeded",
-                `Free monthly quota exceeded for ${month}.`,
-                {
-                  tier: "free",
-                  tool: toolName,
-                  month,
-                  limit: FREE_MONTHLY_LIMIT,
-                  used: usage.used,
-                  remaining: usage.remaining,
-                  clientType: freeClient.type,
-                },
-                requestId,
-              ));
+                    upgradeMessage: `Paid plans ${MONTHLY_PRICE_STR} remove the cap and include every paid tool.`,
+                    nextAction: "To keep watching this source for free, create a persistent monitor instead (3 included, no card).",
+                    startFreeUrl: `${PUBLIC_APP_ORIGIN}/watch`,
+                    connectKey: MCP_KEY_HINT,
+                  }));
             }
 
             if (usage.used === 0) {
-              ctx.waitUntil(logRemoteUsage(toolName, true, isVerifyClaim ? "first_free_verify_claim" : "first_free_tool_call_allowed", {
+              ctx.waitUntil(logRemoteUsage(toolName, true, trialLimit === undefined ? "first_free_tool_call_allowed" : `first_${subjectType}`, {
                 month,
                 client_type: freeClient.type,
                 quota_limit: limit,
               }));
             }
 
-            await incrementUsage(env.API_KEYS, usageKey, isVerifyClaim ? "free_verify_claim" : "free", subjectId, month, toolName);
+            await incrementUsage(env.API_KEYS, usageKey, subjectType, subjectId, month, toolName);
           }
         } else if ((MONITOR_TOOLS as readonly string[]).includes(toolName)) {
-          const maybeApiKey = request.headers.get("X-API-Key")?.trim();
-          if (!maybeApiKey) {
-            await queueUsageEvent("monitor_intent", toolName, "rejected", null, "rejected", 401, { mcpClientId });
-            await queueTrafficLog("monitor_intent", { mcpClientId, tier: "rejected", status: "rejected" });
-            return queueToolFailure(jsonError(
-              401,
-              "missing_api_key",
-              `Tool '${toolName}' requires a free watch key or paid API key.`,
-              {
-                tier: "free_monitor",
-                tool: toolName,
-                startFreeUrl: `${PUBLIC_APP_ORIGIN}/watch`,
-                nextAction: "Create a free watch key, then retry with X-API-Key. Free includes three persistent daily or weekly monitors.",
-                includesMonitorAccess: true,
-              },
-              requestId,
-            ));
-          }
-          const monitorAccess = await requireMonitorAccess(env.API_KEYS, request, toolName, requestId);
-          if (monitorAccess instanceof Response) {
-            return queueToolFailure(monitorAccess);
+          const monitorAccess = await requireMonitorAccess(env.API_KEYS, request, toolName);
+          if (monitorAccess instanceof GateDenial) {
+            if (!apiKeyPresent) {
+              await queueUsageEvent("monitor_intent", toolName, "rejected", null, "rejected", 401, { mcpClientId });
+              await queueTrafficLog("monitor_intent", { mcpClientId, tier: "rejected", status: "rejected" });
+            }
+            return denyTool(monitorAccess);
           }
           const monitorArguments = body?.params?.arguments && typeof body.params.arguments === "object"
             ? body.params.arguments as Record<string, unknown>
             : {};
           if (monitorAccess.accessTier === "free_monitor" && toolName === "create_monitor" && monitorArguments.schedule === "hourly") {
-            return queueToolFailure(jsonError(403, "hourly_schedule_requires_upgrade", "Free monitors run daily or weekly. Upgrade for hourly checks.", {
+            return denyTool(new GateDenial(403, "hourly_schedule_requires_upgrade", "Free monitors run daily or weekly. Upgrade for hourly checks.", {
               tier: "free_monitor",
               tool: toolName,
               allowedSchedules: ["manual", "daily", "weekly"],
               upgradeUrl: `${PUBLIC_APP_ORIGIN}/pricing`,
-            }, requestId));
+            }));
           }
           await incrementUsage(env.API_KEYS, monitorAccess.usageKey, monitorAccess.usageSubjectType, monitorAccess.subjectId, monitorAccess.month, toolName);
           paidCallAuthorized = monitorAccess.accessTier === "team";
@@ -5752,6 +5829,11 @@ export default {
           }));
           const monitorPayload = await accountResponse.json().catch(() => ({ error: "monitor_action_failed", message: "The monitor response could not be read." })) as Record<string, unknown>;
           const monitorSucceeded = accountResponse.ok && !monitorPayload.error;
+          // Kept out of structuredContent, which must match the tool's output schema.
+          const watchKeyNotice = issuedWatchKey
+            ? `Free watch key created for this MCP session: ${issuedWatchKey} (${FREE_MONITOR_LIMIT} daily or weekly monitors, no card). ` +
+              `To manage these monitors from future sessions, reconnect with ${PUBLIC_APP_ORIGIN}/mcp?key=${issuedWatchKey} or send the key as X-API-Key. Keep it private.`
+            : null;
           await queueUsageEvent(monitorSucceeded ? "tool_call_completed" : "tool_call_failed", toolName, monitorAccess.accessTier, usagePaymentMethod, monitorSucceeded ? "success" : "failed", accountResponse.status, { mcpClientId });
           if (monitorSucceeded && toolName === "create_monitor") {
             await queueUsageEvent("persistent_monitor_created", toolName, monitorAccess.accessTier, usagePaymentMethod, "success", accountResponse.status, { mcpClientId });
@@ -5767,13 +5849,16 @@ export default {
             await env.API_KEYS.put(`share-owner:${monitorPayload.report_id}`, monitorAccess.subjectId, { expirationTtl: SHARED_REPORT_MAX_TTL_DAYS * 24 * 60 * 60 });
           }
           if (paidCallAuthorized) await queueUsageEvent("paid_tool_call", toolName, usageTier, usagePaymentMethod, "success", null, { mcpClientId });
+          // Failure payloads (e.g. monitor_limit_reached) do not fit the tools'
+          // output schemas, so only successful results carry structuredContent.
           const result = {
-            content: [{ type: "text", text: JSON.stringify(monitorPayload) }],
-            structuredContent: monitorPayload,
-            ...(monitorSucceeded ? {} : { isError: true }),
+            content: [
+              { type: "text", text: JSON.stringify(monitorPayload) },
+              ...(watchKeyNotice ? [{ type: "text", text: watchKeyNotice }] : []),
+            ],
+            ...(monitorSucceeded ? { structuredContent: monitorPayload } : { isError: true }),
           };
           const responseHeaders = new Headers({ "Content-Type": "application/json" });
-          const sessionId = request.headers.get("mcp-session-id");
           if (sessionId) responseHeaders.set("mcp-session-id", sessionId);
           return new Response(JSON.stringify({ jsonrpc: "2.0", id: requestId, result }), { status: 200, headers: responseHeaders });
         } else if ((PAID_TOOLS as readonly string[]).includes(toolName)) {
@@ -5839,49 +5924,44 @@ export default {
             // If x402 is enabled, also include x402 payment information in the error
             const x402Metadata = X402_PAYMENT_ENABLED ? getX402Metadata(toolName) : {};
             
-            return jsonError(
-              402,
-              "payment_required",
-              challengeMessage,
-              {
-                tier: "paid",
-                tool: toolName,
-                upgradeUrl: CHECKOUT_URL,
-                price: MONTHLY_PRICE_STR,
-                includesAllPaidTools: true,
-                freePreviewTool: "preview_monitor",
-                monitorUpgradeTool: "create_monitor",
-                previewFirst: true,
-                suggestedPreviewCall: {
-                  name: "preview_monitor",
-                  arguments: {
-                    target_type: suggestedPreviewTargetType,
-                    target_value: "Use the same public source, URL, package, or claim target you were about to check.",
-                    instructions: toolName === "verify_claim" || isCompliance
-                      ? "Include the public evidence URL or keywords the agent should inspect."
-                      : "Optional comma-separated fields or terms to watch.",
-                  },
+            return mcpGateResult(new GateDenial(402, "payment_required", challengeMessage, {
+              tier: "paid",
+              tool: toolName,
+              upgradeUrl: CHECKOUT_URL,
+              price: MONTHLY_PRICE_STR,
+              includesAllPaidTools: true,
+              freePreviewTool: "preview_monitor",
+              monitorUpgradeTool: "create_monitor",
+              previewFirst: true,
+              suggestedPreviewCall: {
+                name: "preview_monitor",
+                arguments: {
+                  target_type: suggestedPreviewTargetType,
+                  target_value: "Use the same public source, URL, package, or claim target you were about to check.",
+                  instructions: toolName === "verify_claim" || isCompliance
+                    ? "Include the public evidence URL or keywords the agent should inspect."
+                    : "Optional comma-separated fields or terms to watch.",
                 },
-                suggestedPaidRetry: {
-                  name: toolName,
-                  headers: { "X-API-Key": "gt_live_..." },
-                },
-                paidValue: [
-                  "saved monitors",
-                  "scheduled checks",
-                  "evidence history",
-                  "change reports",
-                  "read-only share links",
-                ],
-                nextAction: "Call preview_monitor first. If the baseline is useful, subscribe for an X-API-Key and retry this tool or create_monitor for the same source.",
-                ...x402Metadata,
               },
-              requestId,
-            );
+              suggestedPaidRetry: {
+                name: toolName,
+                headers: { "X-API-Key": "gt_live_..." },
+              },
+              paidValue: [
+                "saved monitors",
+                "scheduled checks",
+                "evidence history",
+                "change reports",
+                "read-only share links",
+              ],
+              nextAction: "Call preview_monitor first. If the baseline is useful, subscribe for an API key and retry this tool or create_monitor for the same source.",
+              connectKey: MCP_KEY_HINT,
+              ...x402Metadata,
+            }), requestId, sessionId);
           }
-          const proAccess = await requireProAccess(env.API_KEYS, request, toolName, requestId);
-          if (proAccess instanceof Response) {
-            return queueToolFailure(proAccess);
+          const proAccess = await requireProAccess(env.API_KEYS, request, toolName);
+          if (proAccess instanceof GateDenial) {
+            return denyTool(proAccess);
           }
           await incrementUsage(
             env.API_KEYS,
@@ -5959,7 +6039,8 @@ export default {
           icon,
           pricing: `${publicOrigin}/pricing`,
           freeTools: FREE_TOOLS,
-          freeVerifyClaimLimit: FREE_VERIFY_CLAIM_LIMIT,
+          freeVerifyClaimLimit: FREE_TRIAL_LIMITS.verify_claim,
+          freeTrialLimits: FREE_TRIAL_LIMITS,
           freeMonitorPlan: {
             priceUsdMonthly: 0,
             activeMonitorLimit: FREE_MONITOR_LIMIT,
@@ -6052,26 +6133,9 @@ export default {
         }, { headers: { "Cache-Control": "no-store" } });
       }
 
-      const anonymousClient = getAnonymousClientSource(request);
-      const clientHash = await sha256Hex(`${anonymousClient.type}:${anonymousClient.value}`);
-      const day = new Date().toISOString().slice(0, 10);
-      const issuanceKey = `plg:watch-access:${day}:${clientHash}`;
-      const issuedToday = Number.parseInt(await env.API_KEYS.get(issuanceKey) ?? "0", 10) || 0;
-      if (issuedToday >= 3) {
-        return jsonError(429, "watch_access_rate_limited", "Too many free workspaces were created from this client today. Reuse your existing watch key or try again tomorrow.");
-      }
-
-      const apiKey = generateApiKey("gt_free_");
-      await saveApiKeyRecord(env.API_KEYS, apiKey, {
-        active: true,
-        billingActive: false,
-        subscriptionStatus: "free",
-        plan: "free",
-        monthlyQuota: FREE_MONITOR_MONTHLY_QUOTA,
-        activeMonitorLimit: FREE_MONITOR_LIMIT,
-        createdAt: new Date().toISOString(),
-      });
-      await env.API_KEYS.put(issuanceKey, String(issuedToday + 1), { expirationTtl: 2 * 24 * 60 * 60 });
+      const issued = await issueFreeWatchKey(env.API_KEYS, request);
+      if (issued instanceof GateDenial) return gateHttpError(issued);
+      const apiKey = issued;
       await queueTrafficLog("free_monitor_access_created", { tier: "free_monitor", status: "success" });
       await queueUsageEvent("free_monitor_access_created", "create_monitor", "free_monitor", null, "success", 201, { mcpClientId: "watch-dashboard" });
       return jsonResponse({
@@ -6103,7 +6167,7 @@ export default {
         return jsonError(400, "unsupported_monitor_action", "Choose a supported monitor action.");
       }
       const monitorAccess = await requireMonitorAccess(env.API_KEYS, accessRequest, action);
-      if (monitorAccess instanceof Response) return monitorAccess;
+      if (monitorAccess instanceof GateDenial) return gateHttpError(monitorAccess);
       const monitorArguments = payload?.arguments && typeof payload.arguments === "object" ? payload.arguments : {};
       if (monitorAccess.accessTier === "free_monitor" && action === "create_monitor" && monitorArguments.schedule === "hourly") {
         return jsonError(403, "hourly_schedule_requires_upgrade", "Free monitors run daily or weekly. Upgrade for hourly checks.", {
@@ -6150,11 +6214,8 @@ export default {
     // Used to recover from an over-cap DO storage outage and for ad-hoc cleanup;
     // routine pruning also runs automatically in the hourly cron.
     if (url.pathname === "/admin/prune" && request.method === "POST") {
-      const token = env.ADMIN_TOKEN;
-      if (!token) return jsonError(404, "not_found", "Not found.");
-      if (request.headers.get("Authorization") !== `Bearer ${token}`) {
-        return jsonError(401, "unauthorized", "A valid admin bearer token is required.");
-      }
+      const adminDenied = requireAdminToken(request, env);
+      if (adminDenied) return adminDenied;
       const days = parseInt(url.searchParams.get("days") ?? "45", 10) || 45;
       const id = env.MCP_OBJECT.idFromName("ground-truth");
       const stub = env.MCP_OBJECT.get(id);
@@ -7825,6 +7886,8 @@ console.log(result);</div>
     // Internal: trigger scheduled monitor run
     // ───────────────────────────────────────────────
     if (url.pathname === "/internal/run-due-monitors" && request.method === "POST") {
+      const adminDenied = requireAdminToken(request, env);
+      if (adminDenied) return adminDenied;
       try {
         const id = env.MCP_OBJECT.idFromName("ground-truth");
         const stub = env.MCP_OBJECT.get(id);

@@ -1,10 +1,10 @@
 export type VerificationVerdict = "PASS" | "WARN" | "FAIL";
 export type RecommendedAction = "proceed" | "proceed_with_caution" | "stop";
 
-export const SERVER_VERSION = "0.9.0";
+export const SERVER_VERSION = "0.10.0";
 export const FREE_MONITOR_LIMIT = 3;
 export const FREE_MONITOR_MONTHLY_QUOTA = 100;
-export const FREE_TOOLS = ["check_endpoint", "inspect_security_headers", "preflight_endpoint", "preview_monitor", "verify_claim", "list_resources"] as const;
+export const FREE_TOOLS = ["check_endpoint", "inspect_security_headers", "preflight_endpoint", "preview_monitor", "verify_claim", "check_pricing", "list_resources"] as const;
 export const PAID_TOOLS = [
   "check_pricing",
   "estimate_market",
@@ -15,6 +15,17 @@ export const PAID_TOOLS = [
   "verify_claim",
 ] as const;
 export const MONITOR_TOOLS = ["create_monitor", "list_monitors", "run_monitor_now", "get_monitor_result", "delete_monitor", "generate_change_report", "create_share_link"] as const;
+
+/**
+ * Monthly no-key allowance for paid tools that are also listed in FREE_TOOLS.
+ * Each tool is metered separately per anonymous client; a paid key lifts the cap.
+ */
+export const FREE_TRIAL_LIMITS: Partial<Record<(typeof PAID_TOOLS)[number], number>> = {
+  verify_claim: 5,
+  check_pricing: 5,
+};
+
+const KNOWN_TOOLS = new Set<string>([...FREE_TOOLS, ...PAID_TOOLS, ...MONITOR_TOOLS]);
 
 // --- Good / Better / Best paid plans ---
 // The two levers enforced per tier are the active-monitor cap and the monthly
@@ -162,9 +173,12 @@ export interface AnalyticsEventRow {
   ts: number;
 }
 
-/** Synthetic marketplace/auth probes must not be treated as product usage. */
+/**
+ * Marketplace/auth probes (e.g. `__verifymcp_auth_probe_*__`, `__nonexistent_tool__`)
+ * call tools this server does not expose; they must not be treated as product usage.
+ */
 export function isSyntheticToolName(tool: string | null | undefined): boolean {
-  return typeof tool === "string" && tool.startsWith("__verifymcp_auth_probe_") && tool.endsWith("__");
+  return typeof tool === "string" && !KNOWN_TOOLS.has(tool);
 }
 
 /** Known health checks and maintainer smoke tests are operational traffic, not product adoption. */
@@ -424,6 +438,50 @@ export function normalizeCheckoutFunnel(checkoutStarted: number, checkoutComplet
     checkoutCompleted: completed,
     checkoutStartCoverage: completed === 0 ? 1 : +(rawStarts / completed).toFixed(4),
   };
+}
+
+/**
+ * A refused tool call or monitor action (missing key, payment, quota, plan
+ * limit). Web routes render it as an HTTP error; MCP renders it in-band.
+ */
+export class GateDenial {
+  constructor(
+    readonly status: number,
+    readonly error: string,
+    readonly message: string,
+    readonly details: Record<string, unknown> = {},
+  ) {}
+}
+
+/**
+ * Return a tools/call denial as an `isError` tool result over HTTP 200. MCP
+ * clients show tool results to the model, but treat non-2xx responses as
+ * transport failures (and a 401 as an OAuth challenge), which hides the free
+ * and upgrade paths in the payload from the agent and the user.
+ */
+export function mcpGateResult(denial: GateDenial, requestId: number | string | null, sessionId: string | null): Response {
+  const { details } = denial;
+  const text = [
+    denial.message,
+    details.nextAction,
+    details.upgradeMessage,
+    details.startFreeUrl ? `Start free, no card: ${details.startFreeUrl}` : null,
+    details.upgradeUrl ? `Plans: ${details.upgradeUrl}` : null,
+    details.connectKey,
+  ].filter((line): line is string => typeof line === "string" && line.length > 0).join("\n");
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (sessionId) headers.set("mcp-session-id", sessionId);
+  return new Response(JSON.stringify({
+    jsonrpc: "2.0",
+    id: requestId,
+    result: {
+      content: [
+        { type: "text", text },
+        { type: "text", text: JSON.stringify({ error: denial.error, status: denial.status, ...details }) },
+      ],
+      isError: true,
+    },
+  }), { status: 200, headers });
 }
 
 export function getMcpClientIdentifier(

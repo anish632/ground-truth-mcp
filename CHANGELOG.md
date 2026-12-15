@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.10.0 - 2026-12-15
+
+- Return tool-call gates (missing key, payment required, quota, plan limits) as in-band MCP tool errors over HTTP 200 instead of HTTP 401/402/429, so agents see the free and upgrade paths. A 401 had also looked like an OAuth challenge to some clients. Web routes keep their HTTP statuses.
+- Reject JSON-RPC batches containing `tools/call`. The gateway gates one message at a time, so a batched call could reach paid tools without a key, quota, or payment.
+- Accept the watch or paid key as `/mcp?key=` for clients that only accept a URL, and add a **Copy MCP URL** button to the watch dashboard.
+- Give `check_pricing` a 5-call monthly no-key allowance. The `verify_claim` special case becomes a `FREE_TRIAL_LIMITS` map.
+- Create only the `cache` table in per-session MCP Durable Objects and stop writing the unused `usage_log`. This slows the per-session storage growth behind the November storage-cap outage.
+- Let `create_monitor` called without a key mint a free watch key for the MCP session (same per-client daily limit as `/watch`). It returns the key, and later monitor tools in that session use it without a client config change.
+- Destroy MCP session Durable Objects 24 hours after their last start (`MCP_SESSION_IDLE_TTL_SECONDS` overrides). Returning clients get the spec's 404 "Session not found" and re-initialize.
+- Stop attaching `structuredContent` to failed monitor results, whose payloads did not match the tools' output schemas.
+- Require `ADMIN_TOKEN` for `POST /internal/run-due-monitors`. Treat calls to tools the server does not expose (registry probes) as synthetic in analytics.
+
 ## 0.9.0 - 2026-11-05
 
 - Fix the MCP transport silently returning an opaque Cloudflare `1101` worker exception on `initialize`/tool calls: `serve()` is now guarded so any framework-level failure returns a readable JSON-RPC error (and is logged) instead of a black-box 500 that blocked every connection and zeroed activation.

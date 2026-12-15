@@ -1,12 +1,31 @@
 # Ground Truth MCP
 
-**✅ WORKING IN 15 SECONDS: NO SIGNUP. NO API KEY. JUST WORKS.**
+Ground Truth gives B2B SaaS teams and their agents evidence-backed competitive change signals. Track competitor pricing, packaging, product pages, APIs, packages, and public claims before a stale assumption reaches a customer or roadmap.
 
----
+Create [three persistent monitors free](https://ground-truth-mcp.anishdasmail.workers.dev/watch)—no card, signup form, demo, or sales call. Daily and weekly checks, evidence history, webhooks, and share links are included. Upgrade the same recovery key when you need hourly checks, more sources, or higher run volume.
 
-## 🎯 DO THIS NOW (15 seconds)
+## The workflow
 
-### Step 1: Copy this config
+```text
+Agent discovers an external resource
+        ↓
+Ground Truth checks availability, response behavior, headers, or evidence
+        ↓
+PASS / WARN / FAIL plus structured evidence
+        ↓
+Agent proceeds, pauses for review, or stops
+```
+
+The product is a live evidence check, not a security guarantee or a replacement for authenticated testing.
+
+## Quick start in the browser
+
+Open the [watch dashboard](https://ground-truth-mcp.anishdasmail.workers.dev/watch), paste a competitor pricing or product URL, and create a monitor. Ground Truth captures the first baseline immediately and schedules the next check. The private recovery key stays in browser storage; copy it to restore the same workspace elsewhere or connect it to MCP.
+
+## Quick start with an agent
+
+Add the remote MCP server:
+
 ```json
 {
   "mcpServers": {
@@ -17,189 +36,105 @@
 }
 ```
 
-### Step 2: Paste this prompt to your AI
-> Use Ground Truth check_endpoint tool with url=https://example.com. Do not answer from memory. Call the tool.
+Then ask your agent:
 
-### Step 3: You should see this (✅ SUCCESS!)
+> Use `preview_monitor` with `target_type=pricing_page` and `target_value=https://stripe.com/pricing`. Show the baseline and recommended schedule. If it is useful, tell me how to create a free persistent monitor before suggesting a paid plan.
+
+Example result shape:
+
 ```json
 {
-  "url": "https://example.com/",
-  "accessible": true,
-  "status": 200,
-  "contentType": "text/html",
-  "responseTimeMs": 89
-}
-```
-
-**If you see this JSON, Ground Truth is working perfectly.**
-
-If your AI answers from memory instead of using the tool, try: "Use the check_endpoint MCP tool right now with url=https://example.com"
-
----
-
-## 🏆 That's It! You're Done.
-
-You've successfully connected to Ground Truth MCP and verified it works.
-
-**What just happened:**
-- ✅ You proved MCP connection works
-- ✅ You verified a live endpoint in real-time  
-- ✅ You got structured data, not hallucinated answers
-
-**No signup. No API key. No credit card. Just verification.**
-
----
-
-## 🌟 What Ground Truth Does
-
-Ground Truth stops AI agents from being wrong by **verifying live public data** before they use it in answers, code, or decisions.
-
-### Free Tools (No signup required)
-- `check_endpoint` - Verify any URL/API responds (100 calls/month free)
-- `inspect_security_headers` - Check security posture of any site
-
-### Paid Tools (Unlock with team key)
-- `check_pricing` - Extract prices from any pricing page
-- `estimate_market` - Search npm/PyPI for package counts
-- `compare_competitors` - Compare packages side-by-side
-- `compare_pricing_pages` - Compare multiple pricing pages
-- `verify_claim` - Verify claims against live sources
-- `assess_compliance_posture` - Scan trust pages for compliance signals
-- `test_hypothesis` - Run multi-step verification tests
-
----
-
-## 💡 Use Cases That Actually Matter
-
-### Before recommending an API
-> "Use the `/v1/users` endpoint for user management"
-
-→ **Verify first:** `check_endpoint url=https://api.example.com/v1/users`
-
-### Before quoting a price
-> "Stripe costs $8/user/month for teams"
-
-→ **Verify first:** `check_pricing url=https://stripe.com/pricing`
-
-### Before claiming compliance
-> "This vendor supports SOC 2 and GDPR"
-
-→ **Verify first:** `assess_compliance_posture url=https://vendor.example.com/security`
-
-### Before saying a competitor doesn't exist
-> "There are no good edge ORM alternatives to Prisma"
-
-→ **Verify first:** `estimate_market query="edge orm" registry="npm"`
-
----
-
-## 📊 Activation Challenge
-
-**Current Baseline:** 1,075 profile views → 0 tool calls = **0% activation**
-
-**Target:** >1% activation (10+ successful first calls per 1,000 views)
-
-**You just became a data point!** By completing the 15-second test above, you're helping solve this.
-
----
-
-## 🔧 Setup (Only after activation works)
-
-### Claude Desktop
-```json
-{
-  "mcpServers": {
-    "ground-truth": {
-      "url": "https://ground-truth-mcp.anishdasmail.workers.dev/mcp"
-    }
-  }
-}
-```
-Add to: `~/Library/Application Support/Claude/claude_desktop_config.json`
-
-### Cursor  
-```json
-{
-  "mcpServers": {
-    "ground-truth": {
-      "url": "https://ground-truth-mcp.anishdasmail.workers.dev/mcp"
-    }
-  }
-}
-```
-Add to: `.cursor/mcp.json` or `~/.cursor/mcp.json`
-
-### Any MCP Client
-URL: `https://ground-truth-mcp.anishdasmail.workers.dev/mcp`
-
----
-
-## 🚀 Advanced Features (After activation)
-
-### Team Plans
-- **$9/month**: All paid tools, 5,000 calls/month, saved monitors
-- **$29/month**: Team features, higher limits, alerts  
-- **$99/month**: Enterprise, Slack/email alerts, audit history
-
-### Monitoring Example
-```json
-{
-  "name": "Stripe pricing watch",
+  "status": "baseline_ready",
   "target_type": "pricing_page",
-  "target_value": "https://stripe.com/pricing",
-  "schedule": "daily"
+  "recommended_schedule": "daily",
+  "persistence": "preview_only",
+  "upgrade_tool": "create_monitor"
 }
 ```
 
-### Pay-per-use
-For x402-compatible clients: $0.01-0.06 per paid tool call via USDC stablecoin
+`PASS` means the observed checks succeeded. `WARN` means the agent should inspect uncertainty such as redirects, authentication, rate limits, HTTP, or missing headers. `FAIL` means the resource was unavailable or returned a response that should stop the workflow. These verdicts describe observed behavior; they do not prove that a resource is safe, trustworthy, or correct.
 
----
+## Primary tools
 
-## 🛠️ Troubleshooting
+- `create_monitor` — persist a source with a free watch key. Free workspaces include three daily or weekly monitors; paid workspaces add hourly schedules and higher limits.
+- `preview_monitor` — capture a no-key baseline for a pricing page, endpoint, package, vendor claim, or keyword watch.
+- `check_endpoint` — preflight an unfamiliar public URL/API and inspect status, content type, timing, redirects, auth, rate limits, and a short response sample.
+- `inspect_security_headers` — inspect common HTTP security headers and identify missing or weak configuration signals.
+- `preflight_endpoint` — run both checks and receive one combined verdict.
+- `verify_claim` — check supplied evidence URLs for supplied keywords before repeating a claim. It does not perform open-ended search or semantic contradiction analysis.
 
-### Server not connecting
-- URL: `https://ground-truth-mcp.anishdasmail.workers.dev/mcp`
-- Health: `curl -I https://ground-truth-mcp.anishdasmail.workers.dev/.well-known/mcp/server-card.json`
-- Restart MCP client after config changes
+Additional tools cover pricing, package markets, competitor comparisons, hypotheses, compliance signals, saved monitors, and change reports. Use them when the workflow needs those specific live sources; the preflight tools are the default starting point.
 
-### No tool calls appearing
-- Use exact tool name: `check_endpoint`
-- **Do NOT add X-API-Key for first call**
-- Try: "Use the check_endpoint MCP tool right now with url=https://example.com"
+## Billing
 
-### AI answered from memory
-Your MCP client may not be properly configured. Try a different client or be explicit: "Use the MCP check_endpoint tool, do not answer from memory."
+Free browser workspaces include:
 
----
+- 3 persistent active monitors
+- Daily or weekly schedules
+- Evidence history, change reports, webhook alerts, and read-only share links
+- 100 monitor actions per calendar month
+- A private `gt_free_...` recovery key created without a card or signup form
 
-## 📖 More Info
+The no-key MCP path also includes:
 
-- [API Usage Guide](API_USAGE.md)
-- [Setup & Deployment](SETUP.md) 
-- [Monitors & Alerts](#-advanced-features)
-- [Pricing Page](https://ground-truth-mcp.anishdasmail.workers.dev/pricing)
+- `preview_monitor`, `check_endpoint`, `inspect_security_headers`, and `preflight_endpoint`
+- 100 requests per calendar month
+- `check_pricing` and `verify_claim` each have a separate 5-call monthly free allowance
+- `list_resources` is available for discovery
 
----
+Calling `create_monitor` without a key creates a free watch key for that MCP session and returns it; later monitor tools in the session use it automatically.
 
-## 🎯 Quick Summary
+When a call needs a key, payment, or more quota, the server returns an MCP tool error (`isError: true`) whose text gives the next step: the free watch key, the upgrade link, or how to attach a key. It does not return an HTTP 401/402/429, so the agent can show those steps to the user.
 
-**Copy** → **Paste** → **See JSON** → **✅ SUCCESS**
+Self-serve paid plans start at **$9/month** for 10 active monitors and 5,000 evidence runs. The $29 Team plan includes 40 monitors and 25,000 runs; the $99 Scale plan includes 150 monitors and 100,000 runs. Every paid tier adds hourly checks and all paid research tools. Upgrading from the dashboard preserves the same key, monitors, and evidence. Send the key as `X-API-Key`. Clients that only accept a server URL can use `https://ground-truth-mcp.anishdasmail.workers.dev/mcp?key=YOUR_KEY` instead; the dashboard's **Copy MCP URL** button copies it. That URL contains your private key, so keep it out of shared configs.
 
-That's it. Now try a real URL:
-> Use Ground Truth check_endpoint tool with url=[your-url]
+Compatible agents can also use x402 per-call payments for paid tools. The separate xpay deployment is available for clients that need a proxy around pay-per-call access.
 
----
+Pricing: <https://ground-truth-mcp.anishdasmail.workers.dev/pricing>
 
-**Live:** https://ground-truth-mcp.anishdasmail.workers.dev  
-**Status:** ✅ Operational  
-**Support:** anishdasmail@gmail.com  
-**License:** MIT
+## Direct MCP workflow
 
-[![MCP](https://img.shields.io/badge/MCP-1.11.0-blue)](https://modelcontextprotocol.io)  
-[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-orange)](https://workers.cloudflare.com)  
-[![Glama Score](https://glama.ai/mcp/servers/anish632/ground-truth-mcp/badges/score.svg)](https://glama.ai/mcp/servers/anish632/ground-truth-mcp)
+The production endpoint is:
 
-**Made by [Anish Das](https://github.com/anish632)**
+```text
+https://ground-truth-mcp.anishdasmail.workers.dev/mcp
+```
 
-_Last updated: July 9, 2026 - Activation-focused rewrite_
+Initialize an MCP session, then call a tool. A direct `preflight_endpoint` call looks like:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "method": "tools/call",
+  "params": {
+    "name": "preflight_endpoint",
+    "arguments": { "url": "https://api.example.com/v1/users" }
+  },
+  "id": 1
+}
+```
+
+See [API_USAGE.md](API_USAGE.md) for curl, JavaScript, paid-tool, and monitoring examples.
+
+## Analytics and privacy
+
+The `/stats` endpoint makes rolling usage the headline metrics: unique users, repeat users, free watch-key creation, persistent monitor creation, first monitor runs, paid users, and conversion to a first paid call for the last 7 or 30 days. A repeat user is a client with tool usage on at least two separate UTC calendar days in the last 30 days.
+
+Lifetime counters remain available for comparison, but traffic events are requests rather than people. Client identifiers are SHA-256 hashes of an API key or anonymous client source. Analytics store event metadata such as tool, tier, outcome, billing method, source, deployment, MCP client identifier, and server version; request payload contents are not stored in analytics.
+
+Event writes are queued asynchronously so they do not add latency to MCP calls. A process interruption can therefore drop an individual non-billing event. Stripe completion can also arrive through either the success page or the webhook; both paths use a checkout key and are deduplicated, while `/stats` exposes raw counts and normalized funnel coverage when the sources differ.
+
+## Development
+
+```bash
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+Production deployment uses Cloudflare Workers, account-sharded Durable Objects for persistent monitors and schedules, and KV-backed entitlements/billing. See [SETUP.md](SETUP.md) for deployment, Stripe, x402, and webhook configuration.
+
+Live service: <https://ground-truth-mcp.anishdasmail.workers.dev>
+
+License: MIT

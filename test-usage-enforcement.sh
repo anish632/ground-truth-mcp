@@ -95,6 +95,26 @@ assert_body_contains() {
   exit 1
 }
 
+# Gated tool calls answer HTTP 200 with an in-band MCP tool error so clients
+# show the next steps to the model; the gate's code sits in the JSON detail.
+assert_tool_error() {
+  local status="$1"
+  local code="$2"
+  local label="$3"
+
+  assert_status "200" "$status" "$label (in-band)"
+  assert_body_contains '"isError":true' "$label marked isError"
+  if grep -qF "\\\"error\\\":\\\"$code\\\"" "$TMP_RESPONSE_FILE"; then
+    echo "PASS: $label error code $code"
+    return
+  fi
+  echo "FAIL: $label"
+  echo "Expected error code: $code"
+  echo "Response:"
+  cat "$TMP_RESPONSE_FILE"
+  exit 1
+}
+
 echo "Ground Truth usage enforcement checks"
 echo "Server: $SERVER_URL"
 echo ""
@@ -111,28 +131,28 @@ status="$(post_json "$free_payload" -H "X-Anonymous-Client-Id: free-smoke-$(date
 assert_status "200" "$status" "free check_endpoint"
 
 echo ""
-echo "2. Unpaid paid-tool requests return MCP payment metadata"
+echo "2. Unpaid paid-tool requests return a paid-plan upgrade response"
 status="$(post_json "$paid_payload")"
-assert_status "200" "$status" "unpaid agentic request"
-assert_body_contains '"x402/error"' "x402 payment-required metadata present"
-assert_body_contains 'PAYMENT_REQUIRED' "payment-required error code present"
+assert_tool_error "$status" "payment_required" "unpaid paid-tool request"
+assert_body_contains 'upgradeUrl' "checkout URL present"
+assert_body_contains 'from $9/mo' "paid plan price present"
 
 echo ""
 echo "3. Invalid team API key is rejected"
 status="$(post_json "$invalid_key_payload" -H "X-API-Key: gt_live_invalid")"
-assert_status "401" "$status" "invalid team API key"
+assert_tool_error "$status" "invalid_api_key" "invalid team API key"
 
 echo ""
 echo "4. Inactive team subscription is rejected"
 if [ -n "$INACTIVE_TEAM_KEY" ]; then
-  status="$(post_json "$inactive_key_payload" -H "X-API-Key: $INACTIVE_TEAM_KEY")"
-  assert_status "402" "$status" "inactive team subscription"
+  status="$(post_json "$paid_payload" -H "X-API-Key: $INACTIVE_TEAM_KEY")"
+  assert_tool_error "$status" "billing_inactive" "inactive team subscription"
 else
-  echo "SKIP: set INACTIVE_TEAM_KEY (or INACTIVE_PRO_KEY) to verify inactive billing returns 402"
+  echo "SKIP: set INACTIVE_TEAM_KEY (or INACTIVE_PRO_KEY) to verify inactive billing is refused"
 fi
 
 echo ""
-echo "5. Free monthly quota returns 429 after 100 requests"
+echo "5. Free monthly quota is refused after 100 requests"
 quota_client_id="free-quota-$(date +%s)"
 for i in $(seq 1 100); do
   status="$(post_json "$free_payload" -H "X-Anonymous-Client-Id: $quota_client_id")"
@@ -143,10 +163,63 @@ for i in $(seq 1 100); do
   fi
 done
 status="$(post_json "$free_payload" -H "X-Anonymous-Client-Id: $quota_client_id")"
-assert_status "429" "$status" "free monthly quota enforcement"
+assert_tool_error "$status" "quota_exceeded" "free monthly quota enforcement"
 
 echo ""
-echo "6. Active team key can call all paid tools"
+echo "6. Monitor tools without a key point to the free watch key"
+status="$(post_json '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"list_monitors","arguments":{}},"id":10}')"
+assert_tool_error "$status" "missing_api_key" "monitor tool without key"
+assert_body_contains 'Start free, no card' "free watch path present"
+
+echo ""
+echo "7. check_pricing allows ${CHECK_PRICING_TRIAL:-5} keyless calls, then points to monitors and plans"
+trial_client_id="pricing-trial-$(date +%s)"
+pricing_payload='{"jsonrpc":"2.0","method":"tools/call","params":{"name":"check_pricing","arguments":{"url":"https://example.com"}},"id":11}'
+for i in $(seq 1 "${CHECK_PRICING_TRIAL:-5}"); do
+  status="$(post_json "$pricing_payload" -H "X-Anonymous-Client-Id: $trial_client_id")"
+  assert_status "200" "$status" "check_pricing trial call $i"
+  if grep -q '"isError":true' "$TMP_RESPONSE_FILE"; then
+    echo "FAIL: check_pricing trial call $i was refused"
+    cat "$TMP_RESPONSE_FILE"
+    exit 1
+  fi
+done
+status="$(post_json "$pricing_payload" -H "X-Anonymous-Client-Id: $trial_client_id")"
+assert_tool_error "$status" "quota_exceeded" "check_pricing after the free allowance"
+
+echo ""
+echo "8. A key in the MCP URL is treated like X-API-Key"
+status="$(curl -s -o "$TMP_RESPONSE_FILE" -w "%{http_code}" -X POST "${SERVER_URL}?key=gt_live_invalid" \
+  -H "Accept: application/json, text/event-stream" -H "Content-Type: application/json" -H "Mcp-Session-Id: $MCP_SESSION_ID" \
+  -d "$invalid_key_payload")"
+assert_tool_error "$status" "invalid_api_key" "query-string key"
+
+echo ""
+echo "9. Batched tool calls cannot bypass gating"
+status="$(post_json "[$paid_payload]")"
+assert_status "400" "$status" "batched tools/call rejected"
+assert_body_contains 'batch_tool_calls_unsupported' "batch rejection code present"
+
+echo ""
+echo "10. Keyless create_monitor starts a free workspace that the session keeps using"
+watch_client_id="session-watch-$(date +%s)"
+status="$(post_json '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"create_monitor","arguments":{"name":"Session smoke monitor","target_type":"url","target_value":"https://example.com","schedule":"manual"}},"id":12}' -H "X-Anonymous-Client-Id: $watch_client_id")"
+assert_status "200" "$status" "keyless create_monitor"
+assert_body_contains 'Free watch key created for this MCP session' "free watch key returned"
+if grep -q '"isError":true' "$TMP_RESPONSE_FILE"; then
+  echo "FAIL: keyless create_monitor was refused"
+  cat "$TMP_RESPONSE_FILE"
+  exit 1
+fi
+monitor_id="$(grep -o 'mon_[0-9a-f]*' "$TMP_RESPONSE_FILE" | head -1)"
+status="$(post_json '{"jsonrpc":"2.0","method":"tools/call","params":{"name":"list_monitors","arguments":{}},"id":13}' -H "X-Anonymous-Client-Id: $watch_client_id")"
+assert_status "200" "$status" "list_monitors in the same session without a key"
+assert_body_contains "$monitor_id" "session lists the monitor it created"
+status="$(post_json "{\"jsonrpc\":\"2.0\",\"method\":\"tools/call\",\"params\":{\"name\":\"delete_monitor\",\"arguments\":{\"monitor_id\":\"$monitor_id\"}},\"id\":14}" -H "X-Anonymous-Client-Id: $watch_client_id")"
+assert_status "200" "$status" "session monitor cleaned up"
+
+echo ""
+echo "11. Active team key can call all paid tools"
 if [ -n "$ACTIVE_TEAM_KEY" ]; then
   status="$(post_json "$free_payload" -H "X-API-Key: $ACTIVE_TEAM_KEY")"
   assert_status "200" "$status" "check_endpoint with active team key"

@@ -1,16 +1,18 @@
 # Ground Truth API Guide
 
-**First tool call for AI agents: check a live endpoint in 60 seconds. No signup. No API key.**
+**Preflight an unfamiliar API, URL, or claim before your agent trusts or acts on it.**
 
-Ground Truth gives AI agents a verification layer they can call before answering, recommending, or taking action.
+Ground Truth performs live, observable checks and returns evidence plus a `PASS`, `WARN`, or `FAIL` decision signal. It does not provide a security guarantee, authenticated test, or proof that a claim is true.
 
-Start with exactly one free MCP tool call: `check_endpoint` with `url=https://example.com`. After that works, use the rest of this guide for access modes, direct API examples, and paid tools.
+Start in the [watch dashboard](https://ground-truth-mcp.anishdasmail.workers.dev/watch) when a competitor source should stay trustworthy over time. It creates three persistent daily or weekly monitors free, captures the first baseline immediately, and stores a private recovery key in your browser. Use `preview_monitor` for a no-key MCP baseline, `preflight_endpoint` for one-time endpoint decisions, and `verify_claim` when you already have specific evidence URLs.
+
+No-client browser path: <https://ground-truth-mcp.anishdasmail.workers.dev/watch>
 
 ---
 
-## 60-Second Quickstart: One Copy-Paste Path
+## 60-Second Quickstart: Prove Monitoring Value First
 
-The fastest first success is the free `check_endpoint` tool. It does not need signup or an API key.
+The highest-value first success is the free `preview_monitor` tool. It does not need signup or an API key and does not persist the source.
 
 1. Add Ground Truth to an MCP client that supports remote Streamable HTTP:
 
@@ -27,17 +29,17 @@ The fastest first success is the free `check_endpoint` tool. It does not need si
 2. Restart or refresh the MCP client so it loads the server.
 3. Paste this prompt:
 
-> Use Ground Truth's `check_endpoint` tool with `url` set to `https://example.com`. Do not answer from memory. Call the tool and return exactly: `url`, `accessible`, `status`, `contentType`, and `responseTimeMs`.
+> Use Ground Truth's `preview_monitor` tool with `target_type` set to `pricing_page` and `target_value` set to `https://stripe.com/pricing`. Show the baseline and recommended schedule. If useful, explain how to create a free persistent monitor before suggesting a paid plan.
 
 Expected output shape:
 
 ```json
 {
-  "url": "https://example.com/",
-  "accessible": true,
-  "status": 200,
-  "contentType": "text/html",
-  "responseTimeMs": 120
+  "status": "baseline_ready",
+  "target_type": "pricing_page",
+  "recommended_schedule": "daily",
+  "persistence": "preview_only",
+  "upgrade_tool": "create_monitor"
 }
 ```
 
@@ -49,15 +51,11 @@ Expected output shape:
 
 Ground Truth helps agents verify:
 
-- Pricing claims
-- Pricing comparisons
-- Compliance posture
-- Security posture
-- Competitor existence
-- API endpoints
-- Package comparisons
-- Market assumptions
-- Support and policy claims
+- Endpoint availability and response behavior
+- HTTP security-header configuration
+- Redirect, authentication, and rate-limit signals
+- Claims checked against supplied public evidence URLs
+- Pricing, compliance, package, and market evidence when those specific tools are needed
 
 If the answer depends on live public data, Ground Truth is designed to check it first.
 
@@ -67,26 +65,25 @@ If the answer depends on live public data, Ground Truth is designed to check it 
 
 ### Free
 
-Free tier includes limited monthly endpoint and security-header checks.
+Free access includes a persistent browser/MCP watch workspace:
+
+- 3 active monitors with daily, weekly, or manual schedules
+- 100 monitor actions per calendar month
+- Evidence history, change reports, webhook alerts, and read-only share links
+- A `gt_free_...` recovery key created without a card or signup form
+
+The no-key preflight path also includes:
 
 - `check_endpoint`
 - `inspect_security_headers`
+- `preflight_endpoint`
 - 100 requests per calendar month
 - Tracked by Cloudflare client IP in production, or `X-Anonymous-Client-Id` for local/dev testing
 - No API key required for free checks
 
-### Agentic pay-per-use
+### Paid self-serve
 
-Paid tools also support agentic pay-per-use.
-
-- Use an x402-compatible MCP client, or put an xpay proxy in front of the live `/mcp` URL
-- Tool pricing starts at `$0.01` per call and varies by tool
-- Best for autonomous agents and variable workloads before you need saved monitor history
-- Includes every paid verification tool
-
-### Team
-
-Team billing uses a monthly subscription, `X-API-Key`, saved monitors, and evidence history.
+Paid billing upgrades the same `X-API-Key`, monitors, and evidence in place.
 
 - Requires `X-API-Key` with active billing
 - Default quota of 5,000 requests per calendar month
@@ -94,7 +91,23 @@ Team billing uses a monthly subscription, `X-API-Key`, saved monitors, and evide
 - Includes every paid verification tool
 - Includes monitor management tools and generated change reports
 
-To use the team plan, subscribe at [ground-truth-mcp.anishdasmail.workers.dev/pricing](https://ground-truth-mcp.anishdasmail.workers.dev/pricing), create monitors for claims that should not go stale, and send your key in `X-API-Key`.
+To upgrade, use the button in the [watch dashboard](https://ground-truth-mcp.anishdasmail.workers.dev/watch) so checkout preserves the same recovery key. Compatible paid agents may use x402 per-call payment instead; the xpay deployment is the proxy path for clients without native x402 support.
+
+### Create a free persistent monitor over HTTP
+
+Create a watch key once, store it privately, then use it for dashboard-style monitor actions:
+
+```bash
+WATCH_KEY="$(curl -s -X POST https://ground-truth-mcp.anishdasmail.workers.dev/api/watch/access \
+  -H 'Content-Type: application/json' -d '{}' | jq -r .apiKey)"
+
+curl -s -X POST https://ground-truth-mcp.anishdasmail.workers.dev/api/watch/action \
+  -H 'Content-Type: application/json' \
+  -H "X-API-Key: $WATCH_KEY" \
+  -d '{"action":"create_monitor","arguments":{"name":"Competitor pricing","target_type":"pricing_page","target_value":"https://example.com/pricing","schedule":"daily"}}'
+```
+
+The same key works on `/mcp`. Free keys may use every monitor-management tool; `create_monitor` rejects `hourly` until the workspace is upgraded.
 
 ---
 
@@ -104,7 +117,7 @@ This call works without signup or an API key:
 
 Copy-paste this first prompt:
 
-> Use Ground Truth's `check_endpoint` tool with `url` set to `https://example.com`. Do not answer from memory. Call the tool and return exactly: `url`, `accessible`, `status`, `contentType`, and `responseTimeMs`.
+> Use Ground Truth's `preflight_endpoint` tool with `url` set to `https://example.com`. Return `verdict`, `summary`, `evidence`, and `recommended_action`.
 
 ---
 
@@ -229,7 +242,7 @@ curl -X POST https://ground-truth-mcp.anishdasmail.workers.dev/mcp \
 
 ### Unpaid paid-tool request
 
-Call a paid tool without `X-API-Key` to get x402 payment metadata back from MCP:
+Call a paid tool without `X-API-Key` to get the hosted server's paid-plan upgrade response:
 
 ```bash
 curl -X POST https://ground-truth-mcp.anishdasmail.workers.dev/mcp \
@@ -252,9 +265,9 @@ curl -X POST https://ground-truth-mcp.anishdasmail.workers.dev/mcp \
 
 Expected behavior:
 
-- HTTP status stays `200`
-- The MCP result includes `_meta["x402/error"]`
-- The error payload includes `PAYMENT_REQUIRED` plus accepted payment requirements
+- HTTP status is `402`
+- The response explains that the tool requires a paid subscription
+- The response includes the checkout URL and paid-plan details
 
 ---
 
@@ -298,12 +311,12 @@ The result gives the agent source-backed context that the URL was reachable at c
 - Free access is limited to 100 requests per calendar month
 - Free usage is tracked by Cloudflare client IP in production, or `X-Anonymous-Client-Id` for local/dev testing
 - Free requests over the monthly limit return `429`
-- Paid tools can be accessed with either a valid team API key or an x402 payment
+- Paid tools require a valid team API key on the hosted server
 - Missing or invalid team keys return `401` when you explicitly send `X-API-Key`
 - Inactive team billing returns `402`
 - Team usage over the monthly limit returns `429`
 - The default team monthly quota is 5,000 tool requests per API key
-- Unpaid agentic requests return MCP payment metadata rather than an HTTP auth error
+- Unpaid paid-tool requests return a paid-plan upgrade response rather than a free-call result
 
 For local testing, `X-Anonymous-Client-Id` is the easiest way to simulate separate anonymous clients.
 
@@ -315,7 +328,7 @@ Ground Truth can also be used through MCP clients like Claude Desktop and Cursor
 
 MCP means [Model Context Protocol](https://modelcontextprotocol.io), the standard many AI apps use to call external tools.
 
-If you want turnkey pay-per-tool billing without changing your client, register the live MCP URL with xpay and share the proxy URL instead.
+If you operate the separate xpay proxy deployment, register that proxy URL instead of the direct hosted MCP URL. Keep the direct hosted URL for the free first call and team-plan access.
 
 The server also publishes a metadata card at:
 
@@ -607,15 +620,15 @@ API keys start with `gt_live_`.
 
 By default, an active team key can make 5,000 tool requests per calendar month.
 
-### Agentic pay-per-use mode
+### Hosted paid-plan mode
 
-Agentic requests do not need `X-API-Key`.
+Paid tools on the hosted server require `X-API-Key` with active billing.
 
-- A paid tool first returns `_meta["x402/error"]` with payment requirements
-- The client or proxy pays and retries with `_meta["x402/payment"]`
-- Successful paid responses include `_meta["x402/payment-response"]`
+- A valid key can call any paid tool
+- Missing or invalid keys return a paid-plan upgrade response
+- Successful paid responses include the normal tool output
 
-Use [test-x402-payment.mjs](./test-x402-payment.mjs) for an opt-in end-to-end payment test.
+Use [test-usage-enforcement.sh](./test-usage-enforcement.sh) to verify the hosted billing flow.
 
 ---
 
@@ -653,14 +666,14 @@ Use [test-usage-enforcement.sh](./test-usage-enforcement.sh) for lightweight req
 - Hosted free checks do not need environment variables or an API key.
 - Local deployments need the `API_KEYS` KV binding for quota tracking.
 - Team billing needs `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.
-- Production x402 payments should set `GROUND_TRUTH_X402_NETWORK` and `GROUND_TRUTH_X402_RECIPIENT`.
+- Production team billing should set `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`.
 
 ### Unsupported MCP client
 
 - Use the direct MCP HTTP curl example above to confirm the server works.
 - Use a client with remote Streamable HTTP support for the hosted server.
 - If a directory requires stdio, use `npm run start:glama:stdio`.
-- For paid tools in clients without native x402 support, use an xpay proxy in front of the live `/mcp` URL.
+- For pay-per-call workflows, use the separate xpay proxy deployment rather than the direct hosted server.
 
 ---
 
@@ -668,11 +681,36 @@ Use [test-usage-enforcement.sh](./test-usage-enforcement.sh) for lightweight req
 
 | Status | Meaning | What to do |
 |---|---|---|
-| `200` | Unpaid agentic paid-tool request | Read `_meta["x402/error"]` and pay via an x402 client or xpay proxy |
-| `401` | Missing or invalid explicit team API key | Add a valid `X-API-Key` or remove it and use agentic pay-per-use |
+| `402` | Paid tool called without active billing | Subscribe on `/pricing` or provide a valid team API key |
+| `401` | Missing or invalid explicit team API key | Add a valid `X-API-Key` |
 | `402` | Team billing inactive | Reactivate the subscription for the API key or get a new one at `/pricing` |
 | `429` | Monthly quota exceeded | Wait for the next calendar month or use the other billing mode |
 | `404` | Tool not found | Check the tool name spelling |
+
+---
+
+## Verdicts, analytics, and privacy
+
+`check_endpoint` and `inspect_security_headers` preserve their existing fields and add:
+
+- `verdict`: `PASS`, `WARN`, or `FAIL`
+- `summary`: a short explanation based on observable response data
+- `evidence`: structured observations used for the verdict
+- `recommended_action`: `proceed`, `proceed_with_caution`, or `stop`
+
+`preflight_endpoint` combines both checks. A redirect, authentication requirement, rate limit, non-HTTPS request, or weak/missing header set can produce `WARN`. A network failure or server/client error can produce `FAIL`. No verdict labels a resource malicious or guarantees that it is secure.
+
+The public `/stats` endpoint reports rolling metrics first:
+
+- unique MCP clients and unique tool users for 7 and 30 days
+- repeat users for 30 days
+- tool calls for 7 and 30 days
+- paid users, paid calls, payment-required events, and first-paid-call conversion for 30 days
+- usage by tool for 30 days
+
+Repeat user means a hashed client identifier with tool usage on at least two separate UTC calendar days in the last 30 days. The conversion metric is a windowed share of unique tool users with at least one paid call; it is not a cohort retention calculation. Lifetime request counters remain available but do not represent unique people.
+
+Analytics store event metadata only: timestamp, hashed client identifier, MCP client identifier when supplied, tool, tier, outcome, billing method, source, deployment, and server version. Request bodies, claims, URLs, and response payloads are not stored in analytics. API keys and client sources are hashed before analytics writes.
 
 ---
 

@@ -1,6 +1,6 @@
 {
 	"name": "ground-truth-mcp",
-	"version": "0.9.0",
+	"version": "0.10.0",
 	"mcpName": "io.github.anish632/ground-truth",
 	"description": "Track competitor pricing, packaging, APIs, and public claims with three free persistent monitors and evidence-backed change signals.",
 	"keywords": [
