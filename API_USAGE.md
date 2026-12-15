@@ -700,7 +700,7 @@ Use [test-usage-enforcement.sh](./test-usage-enforcement.sh) for lightweight req
 
 `preflight_endpoint` combines both checks. A redirect, authentication requirement, rate limit, non-HTTPS request, or weak/missing header set can produce `WARN`. A network failure or server/client error can produce `FAIL`. No verdict labels a resource malicious or guarantees that it is secure.
 
-The public `/stats` endpoint reports rolling metrics first:
+The `/stats` endpoint (requires `Authorization: Bearer $ADMIN_TOKEN`) reports rolling metrics first:
 
 - unique MCP clients and unique tool users for 7 and 30 days
 - repeat users for 30 days

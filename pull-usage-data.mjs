@@ -122,7 +122,9 @@ async function checkMainServer() {
   
   try {
     // Try stats endpoint
-    let result = await httpRequest(`${MAIN_SERVER}/stats`);
+    let result = await httpRequest(`${MAIN_SERVER}/stats`, {
+      headers: process.env.ADMIN_TOKEN ? { Authorization: `Bearer ${process.env.ADMIN_TOKEN}` } : {},
+    });
     if (result.status === 200) {
       usageData.mainServer.stats = result.data;
       logSuccess('Main server stats retrieved');

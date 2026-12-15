@@ -1,7 +1,7 @@
 export type VerificationVerdict = "PASS" | "WARN" | "FAIL";
 export type RecommendedAction = "proceed" | "proceed_with_caution" | "stop";
 
-export const SERVER_VERSION = "0.10.0";
+export const SERVER_VERSION = "0.10.1";
 export const FREE_MONITOR_LIMIT = 3;
 export const FREE_MONITOR_MONTHLY_QUOTA = 100;
 export const FREE_TOOLS = ["check_endpoint", "inspect_security_headers", "preflight_endpoint", "preview_monitor", "verify_claim", "check_pricing", "list_resources"] as const;

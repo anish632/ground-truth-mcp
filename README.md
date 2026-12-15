@@ -118,7 +118,7 @@ See [API_USAGE.md](API_USAGE.md) for curl, JavaScript, paid-tool, and monitoring
 
 ## Analytics and privacy
 
-The `/stats` endpoint makes rolling usage the headline metrics: unique users, repeat users, free watch-key creation, persistent monitor creation, first monitor runs, paid users, and conversion to a first paid call for the last 7 or 30 days. A repeat user is a client with tool usage on at least two separate UTC calendar days in the last 30 days.
+The `/stats` endpoint (send `Authorization: Bearer $ADMIN_TOKEN`; each view scans every analytics row, which counts against the Durable Objects free-tier read cap) makes rolling usage the headline metrics: unique users, repeat users, free watch-key creation, persistent monitor creation, first monitor runs, paid users, and conversion to a first paid call for the last 7 or 30 days. A repeat user is a client with tool usage on at least two separate UTC calendar days in the last 30 days.
 
 Lifetime counters remain available for comparison, but traffic events are requests rather than people. Client identifiers are SHA-256 hashes of an API key or anonymous client source. Analytics store event metadata such as tool, tier, outcome, billing method, source, deployment, MCP client identifier, and server version; request payload contents are not stored in analytics.
 

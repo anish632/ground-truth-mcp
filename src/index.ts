@@ -2785,7 +2785,13 @@ const DEFAULT_SESSION_IDLE_TTL_SECONDS = 24 * 60 * 60;
 export class GroundTruthMCP extends McpAgent<Env> {
   server = new McpServer({ name: "ground-truth", version: SERVER_VERSION }, { instructions: SERVER_INSTRUCTIONS });
 
+  // The account is on the Durable Objects free tier, whose daily rows-read cap
+  // is shared by every object: avoid repeat schema checks and full-table scans
+  // on per-request paths.
+  private analyticsSchemaReady = false;
+
   private ensureAnalyticsSchema(): void {
+    if (this.analyticsSchemaReady) return;
     this.sql`CREATE TABLE IF NOT EXISTS traffic_log (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, path TEXT, source TEXT, referrer TEXT, user_agent TEXT, ts INTEGER)`;
     this.sql`CREATE TABLE IF NOT EXISTS usage_events (id INTEGER PRIMARY KEY AUTOINCREMENT, event_name TEXT NOT NULL, tool TEXT, tier TEXT, payment_method TEXT, status TEXT, http_status INTEGER, source TEXT, client_hash TEXT, ts INTEGER NOT NULL)`;
     this.sql`CREATE TABLE IF NOT EXISTS shared_reports (id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, owner_key_hash TEXT NOT NULL, title TEXT NOT NULL, report_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`;
@@ -2817,6 +2823,22 @@ export class GroundTruthMCP extends McpAgent<Env> {
         // Another serialized request may have applied the same migration.
       }
     }
+    // First-success dedupe by primary key instead of scanning usage_events per call.
+    const hasActivations = this.sql<{ name: string }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'client_activations'`.length > 0;
+    if (!hasActivations) {
+      this.sql`CREATE TABLE client_activations (client_hash TEXT NOT NULL, referral_code TEXT NOT NULL DEFAULT '', PRIMARY KEY (client_hash, referral_code))`;
+      this.sql`INSERT OR IGNORE INTO client_activations (client_hash, referral_code) SELECT client_hash, CASE WHEN event_name = 'referred_first_successful_tool_call' THEN COALESCE(referral_code, '') ELSE '' END FROM usage_events WHERE client_hash IS NOT NULL AND event_name IN ('first_successful_tool_call', 'referred_first_successful_tool_call')`;
+    }
+    this.analyticsSchemaReady = true;
+  }
+
+  /** Record a client's first activation for a scope ('' = any source); true only the first time. */
+  private recordActivation(clientHash: string, referralCode: string): boolean {
+    return this.ctx.storage.sql.exec(
+      "INSERT OR IGNORE INTO client_activations (client_hash, referral_code) VALUES (?, ?)",
+      clientHash,
+      referralCode,
+    ).rowsWritten > 0;
   }
 
   /**
@@ -2834,8 +2856,6 @@ export class GroundTruthMCP extends McpAgent<Env> {
     retentionDays: number;
     trafficDeleted: number;
     usageDeleted: number;
-    trafficRemaining: number;
-    usageRemaining: number;
   } {
     this.ensureAnalyticsSchema();
     this.sql`CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, data TEXT, ts INTEGER)`;
@@ -2845,24 +2865,16 @@ export class GroundTruthMCP extends McpAgent<Env> {
     const now = Date.now();
     const cutoff = now - days * 24 * 60 * 60 * 1000;
     const oneDayAgo = now - 24 * 60 * 60 * 1000;
-    const trafficBefore = this.sql<{ c: number }>`SELECT COUNT(*) as c FROM traffic_log`[0]?.c ?? 0;
-    const usageBefore = this.sql<{ c: number }>`SELECT COUNT(*) as c FROM usage_events`[0]?.c ?? 0;
-    // Per-request logs: keep the retention window.
-    this.sql`DELETE FROM traffic_log WHERE ts < ${cutoff}`;
-    this.sql`DELETE FROM usage_events WHERE ts < ${cutoff}`;
+    // Per-request logs: keep the retention window. Each DELETE is one full scan
+    // (no ts index), so this runs once a day and avoids extra COUNT(*) scans.
+    const sqlStorage = this.ctx.storage.sql;
+    const trafficDeleted = sqlStorage.exec("DELETE FROM traffic_log WHERE ts < ?", cutoff).rowsWritten;
+    const usageDeleted = sqlStorage.exec("DELETE FROM usage_events WHERE ts < ?", cutoff).rowsWritten;
     this.sql`DELETE FROM usage_log WHERE ts < ${cutoff}`;
     // Ephemeral caches: anything older than a day is already stale.
     this.sql`DELETE FROM cache WHERE ts < ${oneDayAgo}`;
     this.sql`DELETE FROM paid_result_cache WHERE ts < ${oneDayAgo}`;
-    const trafficRemaining = this.sql<{ c: number }>`SELECT COUNT(*) as c FROM traffic_log`[0]?.c ?? 0;
-    const usageRemaining = this.sql<{ c: number }>`SELECT COUNT(*) as c FROM usage_events`[0]?.c ?? 0;
-    return {
-      retentionDays: days,
-      trafficDeleted: trafficBefore - trafficRemaining,
-      usageDeleted: usageBefore - usageRemaining,
-      trafficRemaining,
-      usageRemaining,
-    };
+    return { retentionDays: days, trafficDeleted, usageDeleted };
   }
 
   private getActiveMonitorLimit(ownerKeyHash: string, planLimit?: number): number {
@@ -5188,13 +5200,11 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
       // reliable "first successful tool call" checkpoint without storing tool
       // arguments or request contents.
       if (eventName === "tool_call_completed" && status === "success" && clientHash && !isSyntheticToolName(tool)) {
-        const existingActivation = sql<{ id: number }>`SELECT id FROM usage_events WHERE event_name = ${"first_successful_tool_call"} AND client_hash = ${clientHash} LIMIT 1`;
-        if (existingActivation.length === 0) {
+        if (this.recordActivation(clientHash, "")) {
           sql`INSERT INTO usage_events (event_name, tool, tier, payment_method, status, http_status, source, client_hash, ts, event_key, referral_code, mcp_client_id, server_version, deployment) VALUES (${"first_successful_tool_call"}, ${tool}, ${tier}, ${paymentMethod}, ${"success"}, ${httpStatus}, ${source}, ${clientHash}, ${ts}, ${eventKey ? `${eventKey}:first_successful_tool_call` : null}, ${referralCode}, ${mcpClientId}, ${serverVersion}, ${deployment})`;
         }
         if (referralCode) {
-          const existingReferredActivation = sql<{ id: number }>`SELECT id FROM usage_events WHERE event_name = ${"referred_first_successful_tool_call"} AND client_hash = ${clientHash} AND referral_code = ${referralCode} LIMIT 1`;
-          if (existingReferredActivation.length === 0) {
+          if (this.recordActivation(clientHash, referralCode)) {
             sql`INSERT INTO usage_events (event_name, tool, tier, payment_method, status, http_status, source, client_hash, ts, event_key, referral_code, mcp_client_id, server_version, deployment) VALUES (${"referred_first_successful_tool_call"}, ${tool}, ${tier}, ${paymentMethod}, ${"success"}, ${httpStatus}, ${source}, ${clientHash}, ${ts}, ${eventKey ? `${eventKey}:referred_first_successful_tool_call` : null}, ${referralCode}, ${mcpClientId}, ${serverVersion}, ${deployment})`;
           }
         }
@@ -5696,9 +5706,11 @@ export default {
         : apiKeyPresent && !freeMonitorKey
           ? "subscription"
           : null;
-      if (!syntheticToolCall) {
+      // Only connections and tool calls are logged; other MCP traffic (lists,
+      // notifications, streams) was most rows written and never analyzed.
+      if (!syntheticToolCall && (toolName || method === "initialize")) {
         queueTrafficLog(
-          toolName ? "tool_call_started" : method === "initialize" ? "mcp_connection" : "mcp_request",
+          toolName ? "tool_call_started" : "mcp_connection",
           { mcpClientId, tier: usageTier, paymentMethod: usagePaymentMethod, status: "started" },
         );
       }
@@ -7869,7 +7881,9 @@ console.log(result);</div>
     // Stats endpoint
     // ───────────────────────────────────────────────
     if (url.pathname === "/stats") {
-      queueTrafficLog("stats_view");
+      // Each view scans every analytics row; keep it off the public internet.
+      const adminDenied = requireAdminToken(request, env);
+      if (adminDenied) return adminDenied;
       try {
         const id = env.MCP_OBJECT.idFromName("ground-truth");
         const stub = env.MCP_OBJECT.get(id);
@@ -7907,10 +7921,9 @@ console.log(result);</div>
     const id = env.MCP_OBJECT.idFromName("ground-truth");
     const stub = env.MCP_OBJECT.get(id);
     ctx.waitUntil((async () => {
-      // Prune first: a shrinking write that keeps analytics storage bounded and,
-      // if the DO is over its storage cap, frees space so the monitor runs below
-      // (which insert rows) are not rejected.
-      await stub.fetch(new Request("https://internal/prune-analytics", {
+      // Prune once a day: it keeps analytics storage bounded, but each run
+      // scans the log tables, which counts against the daily rows-read cap.
+      if (new Date().getUTCHours() === 3) await stub.fetch(new Request("https://internal/prune-analytics", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ retentionDays: 45 }),

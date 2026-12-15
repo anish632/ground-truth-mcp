@@ -101,7 +101,10 @@ Also track DO storage per day (from the `/prune-analytics` diag) and `initialize
 - The Durable Object storage estimate (about 1–2 GB per 40 days from session DOs) is inferred. Check it with `databaseSize` on a sample of session DOs and against the account's DO storage usage in the Cloudflare dashboard.
 - A free `check_pricing` allowance changes the offer. It's one line in the proposed `FREE_TRIAL_LIMITS` map, so it's easy to revert.
 
-## 9. Implemented in this pass (not deployed)
+## 9. Implemented and deployed
+
+**Incident during deploy (2026-12-15 12:27 UTC):** production MCP `initialize` failed with `Exceeded allowed rows read in Durable Objects free tier`, an account-wide daily cap that resets at 00:00 UTC. The main consumer was the hourly analytics prune: six full scans of ~98k rows each run, about 7M rows a day against a 5M cap. Each public `/stats` view added ~0.5M. 0.10.1 cuts the prune to one daily run with two scans, replaces the per-call activation scan with a primary-key table, stops logging non-tool MCP traffic, and puts `/stats` behind `ADMIN_TOKEN`.
+
 
 | Action | Status | Where |
 |---|---|---|

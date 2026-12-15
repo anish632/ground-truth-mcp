@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.10.1 - 2026-12-15
+
+- Fix the daily outage source: the account hit the Durable Objects free-tier rows-read cap (`Exceeded allowed rows read`), which fails every MCP session. The hourly analytics prune ran six full-table scans each time; it now runs once a day with two DELETE scans and no COUNT(*).
+- Dedupe first-success activation with a primary-key `client_activations` table (backfilled once) instead of scanning `usage_events` on every completed tool call.
+- Run the analytics schema check once per object instead of on every event, and stop logging non-tool MCP traffic (lists, notifications, streams), which was most of `traffic_log`.
+- Require `ADMIN_TOKEN` for `/stats`. Each view scanned every analytics row, so anonymous traffic could exhaust the shared daily read cap.
+
 ## 0.10.0 - 2026-12-15
 
 - Return tool-call gates (missing key, payment required, quota, plan limits) as in-band MCP tool errors over HTTP 200 instead of HTTP 401/402/429, so agents see the free and upgrade paths. A 401 had also looked like an OAuth challenge to some clients. Web routes keep their HTTP statuses.

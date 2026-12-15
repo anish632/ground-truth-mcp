@@ -29,7 +29,7 @@ import {
 
 describe("Ground Truth product contract", () => {
   it("keeps the existing MCP tool families and publishes the preflight tool", () => {
-    expect(SERVER_VERSION).toBe("0.10.0");
+    expect(SERVER_VERSION).toBe("0.10.1");
     expect(FREE_MONITOR_LIMIT).toBe(3);
     expect(FREE_MONITOR_MONTHLY_QUOTA).toBe(100);
     expect(FREE_TOOLS).toEqual(expect.arrayContaining([
