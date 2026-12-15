@@ -3,7 +3,7 @@
   "name": "io.github.anish632/ground-truth",
   "title": "Ground Truth - Competitive Change Evidence",
   "description": "Track competitor pricing, packaging, APIs, and public claims. Start with three persistent daily monitors free, then upgrade in place for hourly checks and more sources.",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "remotes": [
     {
       "type": "streamable-http",

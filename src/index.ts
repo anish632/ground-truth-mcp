@@ -25,6 +25,8 @@ import {
   type PaidPlanId,
   SERVER_VERSION,
   calculateRollingUsageMetrics,
+  SWEEP_MAX_CALLS_PER_TOOL,
+  SWEEP_MIN_DISTINCT_TOOLS,
   getEndpointVerdict,
   getMcpClientIdentifier,
   getSecurityHeaderVerdict,
@@ -5300,8 +5302,9 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
         status: string | null;
         client_hash: string | null;
         referral_code: string | null;
+        mcp_client_id: string | null;
         ts: number;
-      }>`SELECT event_name, tool, tier, payment_method, status, client_hash, referral_code, ts FROM usage_events WHERE ts >= ${cutoff30} AND (tool IS NULL OR tool NOT GLOB '__verifymcp_auth_probe_*__')`;
+      }>`SELECT event_name, tool, tier, payment_method, status, client_hash, referral_code, mcp_client_id, ts FROM usage_events WHERE ts >= ${cutoff30} AND (tool IS NULL OR tool NOT GLOB '__verifymcp_auth_probe_*__')`;
       const rollingMetrics = calculateRollingUsageMetrics(
         rollingRows.map(row => ({
           eventName: row.event_name,
@@ -5311,6 +5314,7 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
           status: row.status,
           clientHash: row.client_hash,
           referralCode: row.referral_code,
+          mcpClientId: row.mcp_client_id,
           ts: row.ts,
         })),
         now,
@@ -5364,6 +5368,9 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
           uniqueMcpClientsLast30Days: rollingMetrics.last30Days.uniqueMcpClients,
           uniqueToolUsersLast7Days: rollingMetrics.last7Days.uniqueToolUsers,
           uniqueToolUsersLast30Days: rollingMetrics.last30Days.uniqueToolUsers,
+          engagedToolUsersLast30Days: rollingMetrics.last30Days.engagedToolUsers,
+          automatedSweepClientsLast30Days: rollingMetrics.last30Days.automatedSweepClients,
+          toolUsersByMcpAppLast30Days: rollingMetrics.last30Days.toolUsersByApp,
           repeatUsersLast30Days: rollingMetrics.last30Days.repeatUsers,
           toolCallsLast7Days: rollingMetrics.last7Days.toolCalls,
           toolCallsLast30Days: rollingMetrics.last30Days.toolCalls,
@@ -5391,6 +5398,9 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
           uniqueMcpClients: "Distinct hashed client identifiers seen on MCP connection or tool events in the period.",
           uniqueToolUsers: "Distinct hashed client identifiers that started at least one tool call in the period.",
           repeatUsers: "A client with tool usage on at least two separate UTC calendar days in the last 30 days.",
+          automatedSweepClient: `A tool user in the last 30 days that called at least ${SWEEP_MIN_DISTINCT_TOOLS} distinct tools and none more than ${SWEEP_MAX_CALLS_PER_TOOL} times: a registry check, evaluator, or agent exploring the tool list.`,
+          engagedToolUser: "A tool user in the last 30 days that is not an automated sweep client.",
+          toolUsersByMcpApp: "Tool users in the last 30 days grouped by the MCP app named in their initialize clientInfo (version dropped); 'unknown' when no connection event names one.",
           conversionToFirstPaidCall: "Paid users divided by unique tool users in the last 30 days; this is a windowed rate, not a cohort retention model.",
           paidCall: "A successful paid_tool_call event, or a tool call historically recorded with team/x402 tier.",
           paidIntent: "A paid-only tool call attempted without a subscription or x402 payment.",

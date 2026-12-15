@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.10.2 - 2026-12-15
+
+- `/stats` separates likely automated sweeps (a client calling 5 or more distinct tools, none more than twice) from engaged tool users, and groups tool users by the MCP app named in `initialize`. The demand tests in `GROWTH_AUDIT_2026-12-15.md` §10 read these numbers.
+
 ## 0.10.1 - 2026-12-15
 
 - Fix the daily outage source: the account hit the Durable Objects free-tier rows-read cap (`Exceeded allowed rows read`), which fails every MCP session. The hourly analytics prune ran six full-table scans each time; it now runs once a day with two DELETE scans and no COUNT(*).

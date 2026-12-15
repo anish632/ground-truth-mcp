@@ -29,7 +29,7 @@ import {
 
 describe("Ground Truth product contract", () => {
   it("keeps the existing MCP tool families and publishes the preflight tool", () => {
-    expect(SERVER_VERSION).toBe("0.10.1");
+    expect(SERVER_VERSION).toBe("0.10.2");
     expect(FREE_MONITOR_LIMIT).toBe(3);
     expect(FREE_MONITOR_MONTHLY_QUOTA).toBe(100);
     expect(FREE_TOOLS).toEqual(expect.arrayContaining([
@@ -316,6 +316,29 @@ describe("free trial allowances", () => {
       expect(isSyntheticToolName(tool)).toBe(false);
     }
     expect(isSyntheticToolName(null)).toBe(false);
+  });
+});
+
+describe("demand measurement", () => {
+  it("separates automated tool sweeps from engaged users and groups tool users by MCP app", () => {
+    const now = Date.parse("2026-12-15T12:00:00.000Z");
+    const call = (clientHash: string, tool: string, ts: number) => ({ eventName: "tool_call_started", tool, tier: "free", paymentMethod: null, status: "started", clientHash, ts });
+    const sweepTools = ["check_endpoint", "preflight_endpoint", "inspect_security_headers", "estimate_market", "compare_competitors", "test_hypothesis"];
+    const events = [
+      { eventName: "mcp_connection", tool: null, tier: null, paymentMethod: null, status: "started", clientHash: "sweeper", mcpClientId: "glama-inspector/2.0", ts: now - 60_000 },
+      ...sweepTools.map((tool, i) => call("sweeper", tool, now - 50_000 + i)),
+      { eventName: "mcp_connection", tool: null, tier: null, paymentMethod: null, status: "started", clientHash: "builder", mcpClientId: "Claude-AI/0.1.0", ts: now - 40_000 },
+      call("builder", "check_pricing", now - 30_000),
+      call("builder", "check_pricing", now - 20_000),
+      call("builder", "check_pricing", now - 10_000),
+      call("silent", "check_endpoint", now - 5_000),
+    ];
+
+    const metrics = calculateRollingUsageMetrics(events, now).last30Days;
+    expect(metrics.uniqueToolUsers).toBe(3);
+    expect(metrics.automatedSweepClients).toBe(1);
+    expect(metrics.engagedToolUsers).toBe(2);
+    expect(metrics.toolUsersByApp).toEqual({ "glama-inspector": 1, "claude-ai": 1, unknown: 1 });
   });
 });
 

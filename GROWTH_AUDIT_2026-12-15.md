@@ -6,7 +6,7 @@ Labels: **[F]** observed fact · **[I]** inference · **[A]** assumption. The co
 ## 1. Executive summary
 
 - **Biggest constraint:** 70% of real tool calls hit a gate (220 paid + 179 monitor out of 570) **[F]**. Every gate returns an HTTP 401/402/429 transport error, not a tool result the agent can read and relay **[F]**. Result: 0 checkout starts and 0 persistent monitors created since Nov 5 **[F]**.
-- **Biggest opportunity:** demand already exists for on-demand pricing evidence. `check_pricing` is the most-called tool (83), and agents keep calling `list_monitors`, `run_monitor_now` and `generate_change_report` without a key **[F]**. Turn those dead ends into free first value plus a "monitor this free" handoff.
+- **Biggest open question (revised):** whether there is demand at all. `check_pricing` is the most-called tool (83) **[F]**, but the call mix looks like automated sweeps: five tools got 23–25 calls each, and `run_monitor_now` was called 55 times against 1 `create_monitor` **[I]**. Treat it as a weak signal, not demand. The fixes in §9 make the funnel readable, and the tests in §10 decide the positioning.
 - **Biggest risk:** each MCP session creates its own Durable Object, and `init()` creates 9 tables in it. That's 23,150 sessions in about 40 days **[F]**. Session objects are only destroyed on HTTP DELETE, which most clients never send **[I]**. This is the same growth that caused the Nov 5 storage-cap outage, and that fix also wiped every account's monitors (same DO class) **[F]**.
 - **The previous audit's decision rule has triggered:** "first calls happen but no monitors are created → the paid workflow is unclear" **[F]**. Activation is no longer zero (25 first-success users), but the step from first call to monitor to paid is broken.
 - **Do first:** return gates as in-band tool results, accept the key in the MCP URL, give `check_pricing` a small free allowance, and stop per-session storage growth. All four are small code changes (see §4).
@@ -28,6 +28,7 @@ Labels: **[F]** observed fact · **[I]** inference · **[A]** assumption. The co
 - **[F]** Funnel over the last 30 days: 1,508 "unique MCP clients" → 30 tool users → 19 first-success users → 6 repeat users → 2 free-monitor users → 0 monitors created → 1 paid user (3 calls).
 - **[I]** Most of the 1,508 "clients" (23,150 `initialize` calls in ~40d) are registry and directory scanners. `uniqueMcpClients` is a vanity number, so use tool users as the headline.
 - **[F]** Usage by tool group: pricing/research tools account for 214 of the 30d calls (check_pricing 69, estimate_market 44, compare_* 43, test_hypothesis 20). Monitor tools without a key account for 162 (list 57, run 54, report 27, get 24). The free preflight tools account for 75.
+- **[I]** Much of that mix is probably agents or evaluators calling every tool once, not users with intent; see §10 for how to tell them apart.
 - **[I]** The ICP is agent builders and devs who need live competitor and vendor facts inside a workflow. The "B2B SaaS teams / PMMs" in the copy don't install MCP servers. Lead with the agent-builder use case and treat PMM monitoring as the paid expansion.
 
 ### Network
@@ -119,4 +120,15 @@ Also track DO storage per day (from the `/prune-analytics` diag) and `initialize
 | 8–10 | Open | — |
 
 Verification: `npm run typecheck` passes. `npm test` passes 33 tests, including new trial, probe, and gate-shape tests. `npm run build` (dry run) passes. Against local `wrangler dev`: `test-usage-enforcement.sh` passes every non-skipped check, including the new gate, trial, `?key=`, and batch checks; the active and inactive paid-key cases were skipped because no keys were supplied. `node test-watch.mjs` passes 10/10. Production was neither deployed nor written to.
+
+## 10. Demand and positioning verdict
+
+Current activity does not validate demand or the "competitive change evidence for B2B SaaS teams" positioning, and does not refute them either **[I]**:
+
+- **Too small and too automated.** 30 tool users in 30 days; 23,150 sessions since November 5, mostly scanners.
+- **Nobody saw the paywall.** Until 0.10.0, refusals were HTTP errors clients usually hide, so zero checkouts says nothing about willingness to pay.
+- **Probably down part of most days** because of the read cap (fixed in 0.10.1).
+- **Against the positioning:** 0 persistent monitors through either channel; web went 903 homepage views → 36 dashboard views → 4 keys → 0 monitors. MCP users want answers inside the session, while monitoring pays off later, outside it.
+
+The plan defines four tests that settle it by 2027-01-28: agent monitoring, on-demand pricing, a 20-person B2B SaaS concierge, and willingness to pay. Each has a fixed pass line, with decision rules for every outcome. Shareable version: [Ground Truth demand validation plan](https://claude.ai/artifact/Tyrwxr9Dzjeq1R3iwLy6bh) (private until shared). `/stats` now separates automated sweeps and shows tool users by MCP app (0.10.2), which tests 1 and 2 need.
 

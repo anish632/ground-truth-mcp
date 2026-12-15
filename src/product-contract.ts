@@ -1,7 +1,7 @@
 export type VerificationVerdict = "PASS" | "WARN" | "FAIL";
 export type RecommendedAction = "proceed" | "proceed_with_caution" | "stop";
 
-export const SERVER_VERSION = "0.10.1";
+export const SERVER_VERSION = "0.10.2";
 export const FREE_MONITOR_LIMIT = 3;
 export const FREE_MONITOR_MONTHLY_QUOTA = 100;
 export const FREE_TOOLS = ["check_endpoint", "inspect_security_headers", "preflight_endpoint", "preview_monitor", "verify_claim", "check_pricing", "list_resources"] as const;
@@ -170,7 +170,21 @@ export interface AnalyticsEventRow {
   status: string | null;
   clientHash: string | null;
   referralCode?: string | null;
+  /** Set on mcp_connection events from the initialize clientInfo; tool events carry none. */
+  mcpClientId?: string | null;
   ts: number;
+}
+
+/**
+ * A client that tried many tools at most twice each is sweeping the tool list
+ * (registry checks, evaluators, agents exploring), not using the product.
+ */
+export const SWEEP_MIN_DISTINCT_TOOLS = 5;
+export const SWEEP_MAX_CALLS_PER_TOOL = 2;
+
+/** `claude-ai/0.1.0` → `claude-ai`: the app, without its version. */
+export function mcpAppName(clientId: string): string {
+  return clientId.split("/")[0].trim().toLowerCase() || "unknown";
 }
 
 /**
@@ -407,6 +421,27 @@ export function calculateRollingUsageMetrics(events: AnalyticsEventRow[], now = 
     referredDaysByClient.set(event.clientHash, days);
   }
   const referredRepeatUsers = [...referredDaysByClient.values()].filter(days => days.size >= 2).length;
+  const appByClient = new Map<string, string>();
+  for (const event of last30Rows) {
+    if (event.clientHash && event.mcpClientId && normalizeAnalyticsEventName(event.eventName) === "mcp_connection") {
+      appByClient.set(event.clientHash, mcpAppName(event.mcpClientId));
+    }
+  }
+  const callsByClient = new Map<string, Map<string, number>>();
+  for (const event of toolRows(last30Rows)) {
+    if (!event.clientHash || !event.tool) continue;
+    const calls = callsByClient.get(event.clientHash) ?? new Map<string, number>();
+    calls.set(event.tool, (calls.get(event.tool) ?? 0) + 1);
+    callsByClient.set(event.clientHash, calls);
+  }
+  const automatedSweepClients = [...callsByClient.values()].filter(calls =>
+    calls.size >= SWEEP_MIN_DISTINCT_TOOLS && Math.max(...calls.values()) <= SWEEP_MAX_CALLS_PER_TOOL,
+  ).length;
+  const toolUsersByApp = [...callsByClient.keys()].reduce<Record<string, number>>((result, clientHash) => {
+    const app = appByClient.get(clientHash) ?? "unknown";
+    result[app] = (result[app] ?? 0) + 1;
+    return result;
+  }, {});
   const byToolLast30Days = last30Rows
     .filter(event => isToolStart(event) && Boolean(event.tool))
     .reduce<Record<string, number>>((result, event) => {
@@ -420,6 +455,9 @@ export function calculateRollingUsageMetrics(events: AnalyticsEventRow[], now = 
       ...last30Days,
       repeatUsers,
       referredRepeatUsers,
+      engagedToolUsers: callsByClient.size - automatedSweepClients,
+      automatedSweepClients,
+      toolUsersByApp,
       firstPaidCallUsers: last30Days.paidUsers,
       conversionToFirstPaidCall: last30Days.uniqueToolUsers === 0
         ? 0
