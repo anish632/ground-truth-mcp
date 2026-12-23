@@ -2,6 +2,8 @@
 
 ## 0.11.0 - 2026-12-22
 
+- Add `/pricing-history`: a dated public record of price and plan changes on 14 SaaS pricing pages, with a page per product and an Atom feed. Each page is checked about once a day, and a change is published only after two checks agree.
+- Add recorded pages to the sitemap with their last change date, and count visits from search engines as `search` instead of `referral`.
 - Add `/compare`: two to five pricing pages in one shareable table with no signup, plus four server-rendered category pages. A comparison can be handed to `/watch` in one step.
 - Fix false pricing alerts. Prices were read from raw HTML, so script tokens and reordering counted as changes; only visible prices, plan names, and free offers count now. Existing monitors take a new baseline without alerting.
 - Fix missed alerts after a failed run, which was compared as an empty reading.

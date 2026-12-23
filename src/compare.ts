@@ -8,7 +8,7 @@ const PRICES_SHOWN = 10;
 /** Funnel events a browser may report. Everything else sent to /api/event is refused. */
 export const COMPARE_CLIENT_EVENTS = ["compare_shared", "compare_watch_click", "compare_watch_created", "compare_checkout_click"] as const;
 /** The demand-test funnel in order, as reported by /stats. */
-export const COMPARE_FUNNEL_EVENTS = ["compare_view", "compare_completed", ...COMPARE_CLIENT_EVENTS] as const;
+export const COMPARE_FUNNEL_EVENTS = ["history_view", "compare_view", "compare_completed", ...COMPARE_CLIENT_EVENTS] as const;
 
 export interface CompareReading {
   url: string;
@@ -73,8 +73,12 @@ export const COMPARE_TOPICS: Record<string, CompareTopic> = {
   },
 };
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+export function priceHistorySlug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
 }
 
 export function hostName(url: string): string {
@@ -213,7 +217,8 @@ export function getComparePageHtml(): string {
     </form>
     <div id="comparison"></div>
     <button class="button quiet" id="share" type="button" hidden>Copy link to this comparison</button>
-    <section><h2>See a finished comparison</h2>${topicLinks()}</section>`,
+    <section><h2>See a finished comparison</h2>${topicLinks()}</section>
+    <section><h2>Recent pricing changes</h2><p>A dated record of price and plan changes on well-known SaaS pages.</p><div class="row"><a class="button quiet" href="/pricing-history">See pricing changes</a></div></section>`,
     script: COMPARE_SCRIPT,
   });
 }
@@ -233,6 +238,7 @@ export function getCompareTopicHtml(slug: string, readings: CompareReading[], ch
     <div id="comparison">${renderComparison(readings, checkedAt, utmSource)}</div>
     <div class="row"><button class="button quiet" id="share" type="button" data-url="${url}?utm_source=share">Copy link to this comparison</button></div>
     <section><h2>Compare your own competitors</h2><p>Paste any two to five public pricing pages. No signup.</p><div class="row"><a class="button quiet" href="/compare">Start a comparison</a></div></section>
+    <section><h2>Pricing histories</h2><p>See when these pages last changed.</p><ul class="topics">${topic.pages.map(page => `<li><a href="/pricing-history/${priceHistorySlug(page.name)}">${page.name} pricing history</a></li>`).join("")}</ul></section>
     <section><h2>Other comparisons</h2>${topicLinks(slug)}</section>`,
     script: COMPARE_SCRIPT,
   });

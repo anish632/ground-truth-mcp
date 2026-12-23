@@ -13,6 +13,16 @@ import {
   toCompareReading,
   type CompareReading,
 } from "./compare";
+import {
+  PRICE_HISTORY_KEY,
+  TRACKED_PRODUCTS,
+  getPriceHistoryFeed,
+  getPriceHistoryHtml,
+  getPriceHistoryIndexHtml,
+  priceHistorySitemapEntries,
+  updatePriceHistories,
+  type PriceHistories,
+} from "./price-history";
 import { PRICING_EXTRACTOR_VERSION, describeMonitorChange, detectMonitorChanges, extractPricingSignals, visibleText } from "./monitor-signals";
 import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -1331,15 +1341,33 @@ Free: ${FREE_MONITOR_LIMIT} monitors, daily or weekly. Paid, with hourly checks:
 - [Home](${publicOrigin}/): read any pricing page without signing up
 - [Compare pricing](${publicOrigin}/compare): two to five pricing pages in one table, no signup
 ${Object.entries(COMPARE_TOPICS).map(([slug, topic]) => `- [${topic.title}](${publicOrigin}/compare/${slug})`).join("\n")}
+- [SaaS pricing changes](${publicOrigin}/pricing-history): dated price and plan changes for ${TRACKED_PRODUCTS.map(product => product.name).join(", ")}. [Atom feed](${publicOrigin}/pricing-history/feed.xml)
 - [Watchlist](${publicOrigin}/watch): create and run monitors in the browser
 - [Privacy](${publicOrigin}/privacy): what is stored
 - [MCP server card](${publicOrigin}/.well-known/mcp/server-card.json): machine-readable tool metadata
 `;
 }
 
-function getSitemapXml(url: URL): string {
+/** Read a pricing page inside the Durable Object, where CPU limits allow parsing it. */
+async function readComparePage(env: Env, pageUrl: string, name: string): Promise<CompareReading> {
+  try {
+    const stub = env.MCP_OBJECT.get(env.MCP_OBJECT.idFromName("ground-truth"));
+    const response = await stub.fetch(new Request("https://internal/preview-monitor", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target_type: "pricing_page", target_value: pageUrl }),
+      signal: AbortSignal.timeout(COMPARE_PAGE_TIMEOUT_MS),
+    }));
+    return toCompareReading(pageUrl, name, await response.json() as Record<string, unknown>);
+  } catch {
+    return toCompareReading(pageUrl, name, null);
+  }
+}
+
+function getSitemapXml(url: URL, histories: PriceHistories): string {
   const publicOrigin = getPublicOriginForRequest(url);
-  const sitemapEntries = [
+  const sitemapEntries: { loc: string; priority: string; lastmod?: string }[] = [
+    ...priceHistorySitemapEntries(histories).map(({ path, lastmod }) => ({ loc: `${publicOrigin}${path}`, priority: "0.8", lastmod })),
     { loc: `${publicOrigin}/`, priority: "1.0" },
     { loc: `${publicOrigin}/compare`, priority: "0.9" },
     ...Object.keys(COMPARE_TOPICS).map(slug => ({ loc: `${publicOrigin}/compare/${slug}`, priority: "0.8" })),
@@ -1351,7 +1379,7 @@ function getSitemapXml(url: URL): string {
 
   const urls = sitemapEntries
     .map(entry => `  <url>
-    <loc>${entry.loc}</loc>
+    <loc>${entry.loc}</loc>${entry.lastmod ? `\n    <lastmod>${entry.lastmod}</lastmod>` : ""}
     <priority>${entry.priority}</priority>
   </url>`)
     .join("\n");
@@ -1812,6 +1840,7 @@ function inferTrafficSource(request: Request): string {
   if (composite.includes("xpay")) return "xpay";
   if (composite.includes("localhost") || composite.includes("127.0.0.1") || composite.includes("wrangler")) return "local";
   if (!referrer) return "direct";
+  if (/(?:^|\.)(?:google|bing|duckduckgo|ecosia|yahoo|search\.brave|kagi)\.[a-z.]+$/.test(referrerUrl?.hostname ?? "")) return "search";
   return sameSite ? "internal" : "referral";
 }
 
@@ -5728,7 +5757,8 @@ export default {
       }
 
       if (url.pathname === "/sitemap.xml") {
-        return new Response(getSitemapXml(url), {
+        const histories = await env.API_KEYS.get(PRICE_HISTORY_KEY, "json").catch(() => null) as PriceHistories | null;
+        return new Response(getSitemapXml(url, histories ?? {}), {
           headers: {
             "content-type": "application/xml; charset=utf-8",
             "cache-control": "public, max-age=3600",
@@ -7250,21 +7280,6 @@ curl -X POST https://ground-truth-mcp.anishdasmail.workers.dev/mcp \\
     // ───────────────────────────────────────────────
     // Pricing comparison (demand test: see COMPARE_FUNNEL_EVENTS in /stats)
     // ───────────────────────────────────────────────
-    const readComparePage = async (pageUrl: string, name: string): Promise<CompareReading> => {
-      try {
-        const stub = env.MCP_OBJECT.get(env.MCP_OBJECT.idFromName("ground-truth"));
-        const response = await stub.fetch(new Request("https://internal/preview-monitor", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ target_type: "pricing_page", target_value: pageUrl }),
-          signal: AbortSignal.timeout(COMPARE_PAGE_TIMEOUT_MS),
-        }));
-        return toCompareReading(pageUrl, name, await response.json() as Record<string, unknown>);
-      } catch {
-        return toCompareReading(pageUrl, name, null);
-      }
-    };
-
     if (url.pathname === "/compare" && request.method === "GET") {
       queueTrafficLog("compare_view");
       return new Response(getComparePageHtml(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
@@ -7278,12 +7293,25 @@ curl -X POST https://ground-truth-mcp.anishdasmail.workers.dev/mcp \\
       const cacheKey = `compare:topic:v1:${slug}`;
       let snapshot = await env.API_KEYS.get(cacheKey, "json") as { checkedAt: string; readings: CompareReading[] } | null;
       if (!snapshot) {
-        snapshot = { checkedAt: new Date().toISOString(), readings: await Promise.all(topic.pages.map(page => readComparePage(page.url, page.name))) };
+        snapshot = { checkedAt: new Date().toISOString(), readings: await Promise.all(topic.pages.map(page => readComparePage(env, page.url, page.name))) };
         // A page that failed is retried soon; a complete reading is kept for half a day.
         const complete = snapshot.readings.every(reading => !reading.error);
         ctx.waitUntil(env.API_KEYS.put(cacheKey, JSON.stringify(snapshot), { expirationTtl: complete ? 12 * 60 * 60 : 15 * 60 }).catch(() => undefined));
       }
       return new Response(getCompareTopicHtml(slug, snapshot.readings, snapshot.checkedAt, url.searchParams.get("utm_source")), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    // Public price history, recorded by the hourly cron
+    if ((url.pathname === "/pricing-history" || url.pathname.startsWith("/pricing-history/")) && request.method === "GET") {
+      const slug = url.pathname.slice("/pricing-history/".length);
+      const product = TRACKED_PRODUCTS.find(candidate => candidate.slug === slug);
+      if (slug && slug !== "feed.xml" && !product) return Response.redirect(`${url.origin}/pricing-history`, 302);
+      const histories = await env.API_KEYS.get(PRICE_HISTORY_KEY, "json") as PriceHistories | null ?? {};
+      if (slug === "feed.xml") {
+        return new Response(getPriceHistoryFeed(histories), { headers: { "Content-Type": "application/atom+xml; charset=utf-8", "Cache-Control": "public, max-age=3600" } });
+      }
+      queueTrafficLog("history_view");
+      return new Response(product ? getPriceHistoryHtml(product, histories[product.slug]) : getPriceHistoryIndexHtml(histories), { headers: { "Content-Type": "text/html; charset=utf-8" } });
     }
 
     if (url.pathname === "/api/compare" && request.method === "POST") {
@@ -7304,7 +7332,7 @@ curl -X POST https://ground-truth-mcp.anishdasmail.workers.dev/mcp \\
       const usage = await checkUsageLimit(env.API_KEYS, usageKey, FREE_MONTHLY_LIMIT);
       if (!usage.allowed) return jsonError(429, "quota_exceeded", `You've used this month's ${FREE_MONTHLY_LIMIT} free checks. Your watchlist still works.`);
       await incrementUsage(env.API_KEYS, usageKey, "free", subjectId, month, "compare_page");
-      const readings = await Promise.all(pages.map(page => readComparePage(page, hostName(page))));
+      const readings = await Promise.all(pages.map(page => readComparePage(env, page, hostName(page))));
       const readable = readings.filter(reading => !reading.error).length;
       queueTrafficLog("compare_completed", { status: readable >= COMPARE_MIN_PAGES ? "success" : "failed" });
       const checkedAt = new Date().toISOString();
@@ -8118,6 +8146,8 @@ console.log(result);</div>
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     const id = env.MCP_OBJECT.idFromName("ground-truth");
     const stub = env.MCP_OBJECT.get(id);
+    ctx.waitUntil(updatePriceHistories(env.API_KEYS, (pageUrl, name) => readComparePage(env, pageUrl, name))
+      .catch(error => console.error("price history update failed", error)));
     ctx.waitUntil((async () => {
       // Prune once a day: it keeps analytics storage bounded, but each run
       // scans the log tables, which counts against the daily rows-read cap.

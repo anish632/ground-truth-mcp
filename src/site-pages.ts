@@ -69,7 +69,7 @@ export function shell(page: { title: string; description: string; path: string; 
 <body><div class="shell">
   <nav aria-label="Main"><a class="brand" href="/">Ground Truth</a><div><a href="/compare">Compare</a><a href="/watch">Watchlist</a><a href="/connect">Connect an agent</a><a href="/pricing">Pricing</a></div></nav>
   <main>${page.body}</main>
-  <footer><a href="/compare">Compare pricing</a><a href="/watch">Watchlist</a><a href="/connect">Connect an agent</a><a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="${REPOSITORY_URL}">GitHub</a></footer>
+  <footer><a href="/compare">Compare pricing</a><a href="/pricing-history">Pricing changes</a><a href="/watch">Watchlist</a><a href="/connect">Connect an agent</a><a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="${REPOSITORY_URL}">GitHub</a></footer>
 </div>${page.script ? `<script>${page.script}</script>` : ""}</body></html>`;
 }
 

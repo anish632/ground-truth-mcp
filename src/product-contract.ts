@@ -139,6 +139,7 @@ export const ANALYTICS_EVENT_NAMES = [
   "homepage_view",
   "pricing_view",
   "connect_view",
+  "history_view",
   "compare_view",
   "compare_completed",
   "compare_shared",
