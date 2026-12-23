@@ -1,9 +1,14 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.anish632/ground-truth",
-  "title": "Ground Truth - Competitive Change Evidence",
-  "description": "Track competitor pricing, APIs, and public claims for agents. Three persistent monitors free.",
-  "version": "0.10.3",
+  "title": "Ground Truth - Competitor Pricing Monitor",
+  "description": "Compare competitor pricing pages and get told what changed. Three daily monitors free, no signup.",
+  "version": "0.11.0",
+  "websiteUrl": "https://ground-truth-mcp.anishdasmail.workers.dev/?utm_source=mcp-registry",
+  "repository": {
+    "url": "https://github.com/anish632/ground-truth-mcp",
+    "source": "github"
+  },
   "remotes": [
     {
       "type": "streamable-http",

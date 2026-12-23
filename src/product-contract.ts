@@ -1,7 +1,7 @@
 export type VerificationVerdict = "PASS" | "WARN" | "FAIL";
 export type RecommendedAction = "proceed" | "proceed_with_caution" | "stop";
 
-export const SERVER_VERSION = "0.10.3";
+export const SERVER_VERSION = "0.11.0";
 export const FREE_MONITOR_LIMIT = 3;
 export const FREE_MONITOR_MONTHLY_QUOTA = 100;
 export const FREE_TOOLS = ["check_endpoint", "inspect_security_headers", "preflight_endpoint", "preview_monitor", "verify_claim", "check_pricing", "list_resources"] as const;
@@ -116,7 +116,7 @@ export const PAID_PLAN_SHARED_FEATURES = [
   "Unlimited verify_claim",
   "Saved monitors with hourly, daily, or weekly schedules",
   "Evidence history and generated change reports",
-  "Webhook change notifications",
+  "Slack and webhook change alerts",
   "Read-only share links",
 ] as const;
 
@@ -130,9 +130,21 @@ export function resolvePaidPlanId(planParam: string | null | undefined): PaidPla
   }
   return DEFAULT_PAID_PLAN_ID;
 }
+/** A Stripe test key can't charge anyone, so the public site must not sell with one. */
+export function canTakePayments(secretKey: string, hostname: string): boolean {
+  return !/^[sr]k_test_/.test(secretKey) || hostname === "localhost" || hostname === "127.0.0.1";
+}
+
 export const ANALYTICS_EVENT_NAMES = [
   "homepage_view",
   "pricing_view",
+  "connect_view",
+  "compare_view",
+  "compare_completed",
+  "compare_shared",
+  "compare_watch_click",
+  "compare_watch_created",
+  "compare_checkout_click",
   "mcp_connection",
   "tool_call_started",
   "tool_call_completed",

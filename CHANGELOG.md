@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.11.0 - 2026-12-22
+
+- Add `/compare`: two to five pricing pages in one shareable table with no signup, plus four server-rendered category pages. A comparison can be handed to `/watch` in one step.
+- Fix false pricing alerts. Prices were read from raw HTML, so script tokens and reordering counted as changes; only visible prices, plan names, and free offers count now. Existing monitors take a new baseline without alerting.
+- Fix missed alerts after a failed run, which was compared as an empty reading.
+- Keep each monitor's last change visible for 30 days (`last_change` in `list_monitors`), announce changes since the last visit, and let a share link point at that change. Before, the next unchanged run hid it.
+- Describe changes in plain sentences in the dashboard, alerts, reports, and shared pages.
+- Replace the homepage; add `/connect` with working setup steps per client, and `/privacy`.
+- Buying from `/pricing` now upgrades the watchlist saved in the browser instead of creating a second one.
+- Refuse checkout on the public site while `STRIPE_SECRET_KEY` is a test key.
+- Turn x402 off unless `GROUND_TRUTH_X402_ENABLED=true`. It verified payments but never settled them.
+- `/stats` adds `compareTestLast30Days`: distinct visitors per step and source, without crawlers or `?gt_test=1` traffic.
+
 ## 0.10.3 - 2026-12-15
 
 - Fix tool results failing in MCP SDK clients (Claude Desktop, Claude Code, the Glama inspector) with `-32602 Structured content does not match the tool's output schema`. Since 0.4.9 (2026-06-06), `structuredToolResult` added a `poweredBy` field that no output schema declares, and the SDK client validates with `additionalProperties: false`. The attribution now appears only in the text content.

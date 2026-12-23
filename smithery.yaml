@@ -16,5 +16,5 @@ quickStart:
   tool: preview_monitor
   example:
     target_type: "pricing_page"
-    target_value: "https://stripe.com/pricing"
+    target_value: "https://linear.app/pricing"
   description: "Use preview_monitor for a baseline, then create a free watch key at /watch to persist three daily or weekly monitors before upgrading."

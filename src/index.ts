@@ -1,4 +1,19 @@
 import { getWatchDashboardHtml } from "./watch-dashboard";
+import { PUBLIC_APP_ORIGIN, getConnectPageHtml, getHomepageHtml, getPrivacyPageHtml, pageMeta } from "./site-pages";
+import {
+  COMPARE_CLIENT_EVENTS,
+  COMPARE_FUNNEL_EVENTS,
+  COMPARE_MIN_PAGES,
+  COMPARE_TOPICS,
+  getComparePageHtml,
+  getCompareTopicHtml,
+  hostName,
+  parseComparePages,
+  renderComparison,
+  toCompareReading,
+  type CompareReading,
+} from "./compare";
+import { PRICING_EXTRACTOR_VERSION, describeMonitorChange, detectMonitorChanges, extractPricingSignals, visibleText } from "./monitor-signals";
 import { McpAgent } from "agents/mcp";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { HTTPFacilitatorClient, x402ResourceServer as X402ResourceServer } from "@x402/core/server";
@@ -21,6 +36,7 @@ import {
   resolvePaidPlanId,
   resolveBillingInterval,
   annualPriceUsd,
+  canTakePayments,
   ANNUAL_MONTHS_CHARGED,
   type PaidPlanId,
   SERVER_VERSION,
@@ -64,6 +80,8 @@ interface Env extends Cloudflare.Env {
   ADMIN_TOKEN?: string;
   // Optional override (seconds) for how long an idle MCP session object lives.
   MCP_SESSION_IDLE_TTL_SECONDS?: string;
+  // Optional override (seconds) for how often an account looks for due monitors (default hourly).
+  MONITOR_CHECK_INTERVAL_SECONDS?: string;
   MCP_OBJECT: DurableObjectNamespace<GroundTruthMCP>;
   // Email change-alerts via Resend (optional). When RESEND_API_KEY is set,
   // monitors may use a `mailto:` destination and receive email alerts.
@@ -79,6 +97,8 @@ interface Env extends Cloudflare.Env {
 // --- Cache types ---
 const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const MAX_CACHEABLE_BODY_BYTES = 512 * 1024;
+const COMPARE_PAGE_TIMEOUT_MS = 15_000;
+const RECENT_CHANGE_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 
 // --- Remote Telemetry Config ---
 const TELEMETRY_ENDPOINT = workerProcess?.env?.GROUND_TRUTH_TELEMETRY_ENDPOINT;
@@ -96,15 +116,16 @@ const SHARED_REPORT_MAX_TTL_DAYS = 30;
 const MONTHLY_PRICE_STR = `from $${PAID_PLANS.good.priceUsd}/mo`;
 const CHECKOUT_URL = "https://ground-truth-mcp.anishdasmail.workers.dev/pricing";
 
-// Paid tools unlocked by any paid tier subscription
-const PUBLIC_APP_ORIGIN = "https://ground-truth-mcp.anishdasmail.workers.dev";
 const SERVER_CARD_ICON_PATH = "/icon.svg";
 const SERVER_CARD_DESCRIPTION =
-  "Competitive change evidence for B2B SaaS teams and agents. Create three persistent daily monitors free, then add hourly checks, " +
-  "more sources, evidence history, alerts, and agent-readable change reports for pricing, packaging, APIs, and public claims.";
+  "Read competitor pricing pages and get told what changed. Three daily or weekly monitors are free with no signup; paid plans add " +
+  "hourly checks, more sources, and research tools. Also watches public claims, keywords, packages, and endpoints.";
 
 // Cloudflare Monetization Gateway with x402 Stablecoin Payments
-const X402_PAYMENT_ENABLED = workerProcess?.env?.GROUND_TRUTH_X402_ENABLED !== "false";
+// Opt-in: payments are verified but never settled, the default network is a
+// testnet, and the mainnet asset below is not Base USDC. Fix all three before
+// turning this on, or agents get paid tools without paying.
+const X402_PAYMENT_ENABLED = workerProcess?.env?.GROUND_TRUTH_X402_ENABLED === "true";
 const X402_NETWORK_CONFIG = workerProcess?.env?.GROUND_TRUTH_X402_NETWORK ?? "base-sepolia";
 const X402_RECIPIENT_CONFIG = workerProcess?.env?.GROUND_TRUTH_X402_RECIPIENT ?? "0xB04BD750b67e7b00c95eAC8995eb9F8441309196";
 const X402_FACILITATOR_URL_CONFIG = workerProcess?.env?.GROUND_TRUTH_X402_FACILITATOR_URL ?? 
@@ -1280,18 +1301,39 @@ Sitemap: ${getSitemapUrl(url)}
 
 function getLlmsTxt(url: URL): string {
   const publicOrigin = getPublicOriginForRequest(url);
+  const plans = PAID_PLAN_ORDER.map(id => `${PAID_PLANS[id].name} $${PAID_PLANS[id].priceUsd}/month (${PAID_PLANS[id].activeMonitorLimit} monitors)`).join(", ");
   return `# Ground Truth
 
-> Track competitor pricing, packaging, APIs, and public claims with evidence-backed change signals. Three persistent daily or weekly monitors are free with no card or signup form.
+> Watches public pages such as competitor pricing and reports what changed. Works in the browser and as a remote MCP server for AI agents. ${FREE_MONITOR_LIMIT} daily or weekly monitors are free with no card or signup form.
 
-Sitemap: ${getSitemapUrl(url)}
+## Connect an agent
 
-## Primary Pages
+- MCP server URL (Streamable HTTP): ${publicOrigin}/mcp
+- Claude Code: \`claude mcp add --transport http ground-truth ${publicOrigin}/mcp\`
+- [Setup for Claude, Cursor, VS Code, and other clients](${publicOrigin}/connect)
+- Start with \`preview_monitor\` (target_type=pricing_page), then \`create_monitor\` to keep watching. Neither needs a key.
 
-- [Home](${publicOrigin}/): Overview, pricing summary, MCP setup, and example verification workflows.
-- [Watch Dashboard](${publicOrigin}/watch): Create and run three persistent monitors free.
-- [Pricing](${publicOrigin}/pricing): Free monitor limits and self-serve paid plan details.
-- [MCP Server Card](${publicOrigin}/.well-known/mcp/server-card.json): Machine-readable tool metadata.
+## What it can watch
+
+- Pricing pages: visible prices, plan names, free plan and trial offers
+- Keywords on a page, and whether a vendor's public claim is still there
+- npm and PyPI package versions
+- URL and API availability
+
+It reads pages as the server sends them. It cannot read prices that load only through JavaScript or sit behind a login.
+
+## Pricing
+
+Free: ${FREE_MONITOR_LIMIT} monitors, daily or weekly. Paid, with hourly checks: ${plans}. [Compare plans](${publicOrigin}/pricing)
+
+## Pages
+
+- [Home](${publicOrigin}/): read any pricing page without signing up
+- [Compare pricing](${publicOrigin}/compare): two to five pricing pages in one table, no signup
+${Object.entries(COMPARE_TOPICS).map(([slug, topic]) => `- [${topic.title}](${publicOrigin}/compare/${slug})`).join("\n")}
+- [Watchlist](${publicOrigin}/watch): create and run monitors in the browser
+- [Privacy](${publicOrigin}/privacy): what is stored
+- [MCP server card](${publicOrigin}/.well-known/mcp/server-card.json): machine-readable tool metadata
 `;
 }
 
@@ -1299,10 +1341,12 @@ function getSitemapXml(url: URL): string {
   const publicOrigin = getPublicOriginForRequest(url);
   const sitemapEntries = [
     { loc: `${publicOrigin}/`, priority: "1.0" },
+    { loc: `${publicOrigin}/compare`, priority: "0.9" },
+    ...Object.keys(COMPARE_TOPICS).map(slug => ({ loc: `${publicOrigin}/compare/${slug}`, priority: "0.8" })),
     { loc: `${publicOrigin}/watch`, priority: "0.9" },
     { loc: `${publicOrigin}/pricing`, priority: "0.8" },
-    { loc: `${publicOrigin}/.well-known/mcp/server-card.json`, priority: "0.6" },
-    { loc: `${publicOrigin}/llms.txt`, priority: "0.5" },
+    { loc: `${publicOrigin}/connect`, priority: "0.8" },
+    { loc: `${publicOrigin}/privacy`, priority: "0.3" },
   ];
 
   const urls = sitemapEntries
@@ -1351,21 +1395,6 @@ function getExtraHeader(
   }
 
   return undefined;
-}
-
-function extractPricingSignals(body: string) {
-  const priceRegex = /\$\d[\d,]*(?:\.\d{2})?(?:\s*\/\s*(?:mo(?:nth)?|yr|year|user|seat|req|call|token))?/gi;
-  const pricesFound = [...new Set(body.match(priceRegex) || [])].slice(0, 20);
-  const planRegex = /(?:free|starter|basic|pro|premium|enterprise|business|team|hobby|growth|scale)\s*(?:plan|tier)?/gi;
-  const plansDetected = [...new Set((body.match(planRegex) || []).map((match) => match.trim().toLowerCase()))];
-
-  return {
-    pricesFound,
-    plansDetected,
-    hasFreeOption: /free\s*(?:plan|tier|forever|trial)|(?:\$0|0\.00)/i.test(body),
-    hasFreeTrial: /free\s*trial|try\s*(?:it\s*)?free|start\s*free/i.test(body),
-    pageLength: body.length,
-  };
 }
 
 const COMPLIANCE_SIGNAL_PATTERNS = {
@@ -1771,12 +1800,29 @@ function inferTrafficSource(request: Request): string {
   const userAgent = request.headers.get("user-agent") ?? "";
   const composite = `${referrer} ${userAgent}`.toLowerCase();
 
+  // Listings link with ?utm_source=, since apps and READMEs often strip the referrer.
+  // API calls and later pages carry the tag in their same-site referrer.
+  const requestUrl = new URL(request.url);
+  const referrerUrl = URL.canParse(referrer) ? new URL(referrer) : null;
+  const sameSite = referrerUrl?.host === requestUrl.host;
+  const taggedSource = (requestUrl.searchParams.get("utm_source") ?? (sameSite ? referrerUrl?.searchParams.get("utm_source") : null))?.toLowerCase() ?? "";
+  if (TRACKED_UTM_SOURCES.includes(taggedSource)) return taggedSource;
   if (composite.includes("glama.ai")) return "glama";
   if (composite.includes("smithery.ai")) return "smithery";
   if (composite.includes("xpay")) return "xpay";
   if (composite.includes("localhost") || composite.includes("127.0.0.1") || composite.includes("wrangler")) return "local";
   if (!referrer) return "direct";
-  return "referral";
+  return sameSite ? "internal" : "referral";
+}
+
+const TRACKED_UTM_SOURCES = ["glama", "smithery", "github", "mcp-registry", "share", "email", "linkedin", "reddit", "hackernews", "x", "indiehackers", "producthunt"];
+
+/** Our own checks: a header for scripts, or ?gt_test=1 on the page for a browser. */
+function isTestTraffic(request: Request): boolean {
+  if (request.headers.get("X-Ground-Truth-Test") === "true") return true;
+  const referrer = request.headers.get("referer") ?? "";
+  return new URL(request.url).searchParams.get("gt_test") === "1" ||
+    (URL.canParse(referrer) && new URL(referrer).searchParams.get("gt_test") === "1");
 }
 
 async function sha256Hex(input: string): Promise<string> {
@@ -2437,14 +2483,9 @@ function buildChangeAlertText(monitor: MonitorRecord, outcome: MonitorRunOutcome
   const lines = [
     `Monitor "${monitor.name}" detected a change.`,
     ``,
-    `Target: ${monitor.target_type} — ${monitor.target_value}`,
-    `Confidence: ${Math.round(outcome.confidence * 100)}%`,
+    ...describeMonitorChange(outcome.oldValue, outcome.newValue).map(line => `• ${line.slice(0, 800)}`),
     ``,
-    `Previous:`,
-    (outcome.oldValue ?? "(no prior baseline)").slice(0, 800),
-    ``,
-    `Now:`,
-    outcome.newValue.slice(0, 800),
+    `Source: ${monitor.target_value}`,
   ];
   if (outcome.evidence.length > 0) {
     lines.push(``, `Evidence:`, ...outcome.evidence.slice(0, 5).map(e => `• ${e}`));
@@ -2511,6 +2552,7 @@ async function sendMonitorNotification(
         target_value: monitor.target_value,
         result_id: resultId,
         changed: true,
+        change_summary: describeMonitorChange(outcome.oldValue, outcome.newValue),
         old_value: outcome.oldValue?.slice(0, 2000) ?? null,
         new_value: outcome.newValue.slice(0, 2000),
         confidence: outcome.confidence,
@@ -2536,32 +2578,14 @@ function isDueForRun(monitor: MonitorRecord, now = Date.now()): boolean {
   return typeof interval === "number" && (now - monitor.last_run_at) >= interval;
 }
 
-function detectMonitorChanges(
-  oldValue: string | null,
-  newValue: string,
-): { changed: boolean; confidence: number } {
-  if (!oldValue) return { changed: false, confidence: 1.0 };
-  if (oldValue === newValue) return { changed: false, confidence: 1.0 };
-  try {
-    const oldObj = JSON.parse(oldValue) as Record<string, unknown>;
-    const newObj = JSON.parse(newValue) as Record<string, unknown>;
-    const allKeys = new Set([...Object.keys(oldObj), ...Object.keys(newObj)]);
-    let diffCount = 0;
-    for (const key of allKeys) {
-      if (JSON.stringify(oldObj[key]) !== JSON.stringify(newObj[key])) diffCount++;
-    }
-    return diffCount > 0 ? { changed: true, confidence: 0.95 } : { changed: false, confidence: 1.0 };
-  } catch {
-    return { changed: true, confidence: 0.7 };
-  }
-}
-
 async function runMonitorVerification(
   sql: SqlTagFn,
   monitor: MonitorRecord,
 ): Promise<MonitorRunOutcome> {
   const { target_type, target_value, instructions } = monitor;
   const evidence: string[] = [];
+  // Failed runs store a NULL reading. Each check compares with the last real
+  // reading, so a change that lands during an outage is still reported.
   try {
     if (target_type === "url" || target_type === "endpoint") {
       const start = Date.now();
@@ -2576,7 +2600,7 @@ async function runMonitorVerification(
           contentType: resp.headers.get("content-type"),
         });
         evidence.push(target_value);
-        const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} ORDER BY run_at DESC LIMIT 1`;
+        const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} AND new_value IS NOT NULL ORDER BY run_at DESC LIMIT 1`;
         const oldValue = prev[0]?.new_value ?? null;
         const { changed, confidence } = detectMonitorChanges(oldValue, newValue);
         return { status: "success", changed, oldValue, newValue, confidence, evidence, errorDetails: null, rawMetadata: { responseTimeMs: Date.now() - start } };
@@ -2593,9 +2617,10 @@ async function runMonitorVerification(
         plansDetected: signals.plansDetected,
         hasFreeOption: signals.hasFreeOption,
         hasFreeTrial: signals.hasFreeTrial,
+        extractor: PRICING_EXTRACTOR_VERSION,
       });
       evidence.push(target_value);
-      const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} ORDER BY run_at DESC LIMIT 1`;
+      const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} AND new_value IS NOT NULL ORDER BY run_at DESC LIMIT 1`;
       const oldValue = prev[0]?.new_value ?? null;
       const { changed, confidence } = detectMonitorChanges(oldValue, newValue);
       return { status: "success", changed, oldValue, newValue, confidence, evidence, errorDetails: null, rawMetadata: { fromCache, pageLength: body.length } };
@@ -2619,7 +2644,7 @@ async function runMonitorVerification(
         newValue = JSON.stringify({ version: data.version ?? null, name: data.name ?? pkg });
         evidence.push(apiUrl);
       }
-      const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} ORDER BY run_at DESC LIMIT 1`;
+      const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} AND new_value IS NOT NULL ORDER BY run_at DESC LIMIT 1`;
       const oldValue = prev[0]?.new_value ?? null;
       const { changed, confidence } = detectMonitorChanges(oldValue, newValue);
       return { status: "success", changed, oldValue, newValue, confidence, evidence, errorDetails: null, rawMetadata: { registry, pkg } };
@@ -2630,21 +2655,22 @@ async function runMonitorVerification(
       if (!checkUrl) {
         return { status: "error", changed: false, oldValue: null, newValue: "", confidence: 0, evidence: [], errorDetails: "vendor_claim requires instructions to contain the evidence URL", rawMetadata: {} };
       }
-      const { body } = await cachedFetch(sql, checkUrl);
+      const body = visibleText((await cachedFetch(sql, checkUrl)).body);
       const escaped = target_value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const supported = new RegExp(escaped, "i").test(body);
       const words = target_value.split(/\s+/).filter(w => w.length > 3);
       const keywordMatches = words.filter(w => body.toLowerCase().includes(w.toLowerCase())).length;
       const newValue = JSON.stringify({ supported, keywordMatches, claim: target_value.slice(0, 200) });
       evidence.push(checkUrl);
-      const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} ORDER BY run_at DESC LIMIT 1`;
+      const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} AND new_value IS NOT NULL ORDER BY run_at DESC LIMIT 1`;
       const oldValue = prev[0]?.new_value ?? null;
       const { changed, confidence } = detectMonitorChanges(oldValue, newValue);
       return { status: "success", changed, oldValue, newValue, confidence, evidence, errorDetails: null, rawMetadata: { supported, keywordMatches } };
     }
 
     if (target_type === "custom_prompt") {
-      const { body, fromCache } = await cachedFetch(sql, target_value);
+      const { body: html, fromCache } = await cachedFetch(sql, target_value);
+      const body = visibleText(html);
       const keywords = (instructions ?? "").split(",").map(k => k.trim()).filter(Boolean);
       const matchResults = keywords.map(k => ({ keyword: k, found: body.toLowerCase().includes(k.toLowerCase()) }));
       const newValue = JSON.stringify({
@@ -2654,7 +2680,7 @@ async function runMonitorVerification(
         pageLength: body.length,
       });
       evidence.push(target_value);
-      const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} ORDER BY run_at DESC LIMIT 1`;
+      const prev = sql<{ new_value: string | null }>`SELECT new_value FROM monitor_results WHERE monitor_id = ${monitor.id} AND new_value IS NOT NULL ORDER BY run_at DESC LIMIT 1`;
       const oldValue = prev[0]?.new_value ?? null;
       const { changed, confidence } = detectMonitorChanges(oldValue, newValue);
       return { status: "success", changed, oldValue, newValue, confidence, evidence, errorDetails: null, rawMetadata: { fromCache, keywords } };
@@ -2774,11 +2800,13 @@ async function searchPyPI(sql: SqlTagFn, query: string): Promise<{ total: number
 const SERVER_INSTRUCTIONS = [
   "Ground Truth gives agents evidence-backed signals about competitor and vendor changes (pricing, packaging, APIs, packages, public claims).",
   "",
-  "START HERE (no API key, no signup): call `check_endpoint` with a public URL, e.g. url=\"https://example.com\". A PASS confirms you are connected and returns live evidence (status, content type, timing, redirects, auth/rate-limit signals).",
+  "START HERE (no API key, no signup): to read a competitor or vendor pricing page, call `preview_monitor` with target_type=pricing_page and the page URL. To check that a URL or API works, call `check_endpoint`.",
   "",
   `PRICING EVIDENCE: \`check_pricing\` works without a key for ${FREE_TRIAL_LIMITS.check_pricing} calls per month per client.`,
   "",
-  "PROVE RECURRING VALUE: if a source should stay trustworthy over time, call `preview_monitor` (still free, no key) to capture a baseline for a pricing page, endpoint, package, or vendor claim. Then call `create_monitor`; without a key it creates a free watch key for this session and returns it — 3 monitors, daily/weekly checks, evidence history, change reports, and webhook/Slack/email alerts, with no card.",
+  "REPORTING CHANGES: `run_monitor_now` and `generate_change_report` return `change_summary`, plain sentences you can relay as they are.",
+  "",
+  "WATCH OVER TIME: `preview_monitor` also covers endpoints, packages, vendor claims, and keywords. If the user wants to know when a source changes, call `create_monitor`; without a key it creates a free watch key for this session and returns it — 3 monitors, daily/weekly checks, evidence history, change reports, and webhook/Slack/email alerts, with no card.",
   `To use a key, the user attaches it as the X-API-Key header or reconnects with ${PUBLIC_APP_ORIGIN}/mcp?key=THEIR_KEY. If a tool returns an error result, relay its next steps to the user.`,
   "",
   "Only suggest a paid plan after a preview or monitor has shown value. Paid plans add hourly checks, higher limits, and the research tools (pricing, market, competitor, hypothesis, compliance). Do not answer from memory — call a tool and use its evidence.",
@@ -4276,6 +4304,11 @@ export class GroundTruthMCP extends McpAgent<Env> {
             last_run_status: z.string().nullable(),
             created_at: z.string(),
             active: z.boolean(),
+            last_change: z.object({
+              result_id: z.string(),
+              run_at: z.string(),
+              change_summary: z.array(z.string()),
+            }).nullable().optional().describe("Most recent change in the last 30 days, kept visible after later unchanged checks."),
           })).describe("List of monitors belonging to this API key."),
           total: z.number().describe("Total number of monitors returned."),
           active_monitor_limit: z.number().describe("Maximum active monitors included in the current plan."),
@@ -4335,6 +4368,7 @@ export class GroundTruthMCP extends McpAgent<Env> {
           result_id: z.string(),
           status: z.enum(["changed", "unchanged", "error"]),
           changed: z.boolean(),
+          change_summary: z.array(z.string()).optional().describe("Plain-language differences since the last reading. Empty when nothing changed."),
           old_value: z.string().nullable(),
           new_value: z.string().nullable(),
           confidence: z.number().nullable(),
@@ -4502,6 +4536,7 @@ export class GroundTruthMCP extends McpAgent<Env> {
             target_type: z.string(),
             target_value: z.string(),
             run_at: z.string(),
+            change_summary: z.array(z.string()).optional().describe("Plain-language differences to relay to the user."),
             old_value: z.string().nullable(),
             new_value: z.string().nullable(),
             confidence: z.number().nullable(),
@@ -4612,6 +4647,7 @@ export class GroundTruthMCP extends McpAgent<Env> {
           "Use it to share a verified change with a teammate, customer, or agent. Requires a free watch key or paid API key.",
         inputSchema: {
           monitor_id: z.string().trim().min(1).describe("The monitor ID whose latest evidence should be shared."),
+          result_id: z.string().trim().optional().describe("Optional check to share instead of the latest, such as last_change.result_id from list_monitors."),
           title: z.string().trim().max(160).optional().describe("Optional human-readable title for the shared report."),
           expires_in_days: z.number().int().min(1).max(SHARED_REPORT_MAX_TTL_DAYS).default(SHARED_REPORT_MAX_TTL_DAYS).describe("Link lifetime in days, up to 30 days."),
         },
@@ -4716,6 +4752,8 @@ export class GroundTruthMCP extends McpAgent<Env> {
     this.sql`CREATE TABLE IF NOT EXISTS cache (key TEXT PRIMARY KEY, data TEXT, ts INTEGER)`;
     this.sql`CREATE TABLE IF NOT EXISTS monitors (id TEXT PRIMARY KEY, owner_key_hash TEXT NOT NULL, name TEXT NOT NULL, target_type TEXT NOT NULL, target_value TEXT NOT NULL, instructions TEXT, schedule TEXT NOT NULL DEFAULT 'manual', notification_destination TEXT, last_run_at INTEGER, last_run_status TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, active INTEGER NOT NULL DEFAULT 1)`;
     this.sql`CREATE TABLE IF NOT EXISTS monitor_results (id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, owner_key_hash TEXT NOT NULL, run_at INTEGER NOT NULL, status TEXT NOT NULL, changed INTEGER NOT NULL DEFAULT 0, old_value TEXT, new_value TEXT, confidence REAL, evidence TEXT, error_details TEXT, raw_metadata TEXT)`;
+    // Changes are rare; without this, every watchlist load would scan the full run history.
+    this.sql`CREATE INDEX IF NOT EXISTS idx_monitor_results_changed ON monitor_results(run_at) WHERE changed = 1`;
     this.sql`CREATE TABLE IF NOT EXISTS shared_reports (id TEXT PRIMARY KEY, monitor_id TEXT NOT NULL, owner_key_hash TEXT NOT NULL, title TEXT NOT NULL, report_json TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)`;
   }
 
@@ -4723,7 +4761,8 @@ export class GroundTruthMCP extends McpAgent<Env> {
     const scheduledMonitors = this.sql<{ count: number }>`SELECT COUNT(*) as count FROM monitors WHERE active = 1 AND schedule != 'manual'`;
     const schedules = this.getSchedules().filter(schedule => schedule.callback === "runAccountMonitors");
     if ((scheduledMonitors[0]?.count ?? 0) > 0 && schedules.length === 0) {
-      await this.scheduleEvery(60 * 60, "runAccountMonitors", null);
+      const interval = Number.parseInt(this.env.MONITOR_CHECK_INTERVAL_SECONDS ?? "", 10);
+      await this.scheduleEvery(interval > 0 ? interval : 60 * 60, "runAccountMonitors", null);
     } else if ((scheduledMonitors[0]?.count ?? 0) === 0) {
       await Promise.all(schedules.map(schedule => this.cancelSchedule(schedule.id)));
     }
@@ -4803,8 +4842,16 @@ export class GroundTruthMCP extends McpAgent<Env> {
         ? this.sql<MonitorRecord>`SELECT * FROM monitors WHERE owner_key_hash = ${ownerKeyHash} AND active = 1 ORDER BY created_at DESC`
         : this.sql<MonitorRecord>`SELECT * FROM monitors WHERE owner_key_hash = ${ownerKeyHash} ORDER BY created_at DESC`;
       const active = this.sql<{ count: number }>`SELECT COUNT(*) as count FROM monitors WHERE owner_key_hash = ${ownerKeyHash} AND active = 1`[0]?.count ?? 0;
+      // Oldest first, so the map ends up holding each monitor's latest change.
+      const changes = this.sql<MonitorResultRecord>`SELECT * FROM monitor_results WHERE changed = 1 AND run_at >= ${Date.now() - RECENT_CHANGE_WINDOW_MS} AND owner_key_hash = ${ownerKeyHash} ORDER BY run_at ASC`;
+      const lastChanges = new Map(changes.map(row => [row.monitor_id, row]));
+      const lastChange = (monitorId: string) => {
+        const row = lastChanges.get(monitorId);
+        return row ? { result_id: row.id, run_at: new Date(row.run_at).toISOString(), change_summary: describeMonitorChange(row.old_value, row.new_value) } : null;
+      };
       return jsonResponse({
         monitors: rows.map(row => ({
+          last_change: lastChange(row.id),
           id: row.id,
           name: row.name,
           target_type: row.target_type,
@@ -4835,7 +4882,7 @@ export class GroundTruthMCP extends McpAgent<Env> {
         const notified = await sendMonitorNotification(this.env, monitor, outcome, resultId);
         this.sql`INSERT INTO traffic_log (kind, path, source, status, ts, server_version, deployment) VALUES (${notified ? "monitor_notification_sent" : "monitor_notification_failed"}, ${`/monitor/${monitor.id}`}, ${"monitor"}, ${notified ? "success" : "failed"}, ${Date.now()}, ${SERVER_VERSION}, ${"main"})`;
       }
-      return jsonResponse({ monitor_id: monitorId, result_id: resultId, status, changed: outcome.changed, old_value: outcome.oldValue, new_value: outcome.newValue || null, confidence: outcome.confidence, evidence: outcome.evidence, run_at: new Date(runAt).toISOString(), ...(outcome.errorDetails ? { error: outcome.errorDetails } : {}) });
+      return jsonResponse({ monitor_id: monitorId, result_id: resultId, status, changed: outcome.changed, change_summary: describeMonitorChange(outcome.oldValue, outcome.newValue), old_value: outcome.oldValue, new_value: outcome.newValue || null, confidence: outcome.confidence, evidence: outcome.evidence, run_at: new Date(runAt).toISOString(), ...(outcome.errorDetails ? { error: outcome.errorDetails } : {}) });
     }
 
     if (action === "get_monitor_result") {
@@ -4892,6 +4939,7 @@ export class GroundTruthMCP extends McpAgent<Env> {
         target_type: row.target_type_m,
         target_value: row.target_value_m,
         run_at: new Date(row.run_at).toISOString(),
+        change_summary: describeMonitorChange(row.old_value, row.new_value),
         old_value: row.old_value,
         new_value: row.new_value,
         confidence: row.confidence,
@@ -4930,7 +4978,11 @@ export class GroundTruthMCP extends McpAgent<Env> {
       const monitorId = typeof args.monitor_id === "string" ? args.monitor_id.trim() : "";
       const monitor = this.sql<MonitorRecord>`SELECT * FROM monitors WHERE id = ${monitorId} AND owner_key_hash = ${ownerKeyHash} AND active = 1 LIMIT 1`[0];
       if (!monitor) return jsonError(404, "monitor_not_found", "Monitor not found or not owned by this key.");
-      const latest = this.sql<MonitorResultRecord>`SELECT * FROM monitor_results WHERE monitor_id = ${monitorId} AND owner_key_hash = ${ownerKeyHash} ORDER BY run_at DESC LIMIT 1`[0];
+      // A result_id shares that check, so a change can still be shared after later quiet runs.
+      const resultId = typeof args.result_id === "string" ? args.result_id.trim() : "";
+      const latest = resultId
+        ? this.sql<MonitorResultRecord>`SELECT * FROM monitor_results WHERE id = ${resultId} AND monitor_id = ${monitorId} AND owner_key_hash = ${ownerKeyHash} LIMIT 1`[0]
+        : this.sql<MonitorResultRecord>`SELECT * FROM monitor_results WHERE monitor_id = ${monitorId} AND owner_key_hash = ${ownerKeyHash} ORDER BY run_at DESC LIMIT 1`[0];
       if (!latest) return jsonError(409, "no_evidence", "Run this monitor before creating a share link.");
       const now = Date.now();
       const ttlDays = typeof args.expires_in_days === "number" ? Math.max(1, Math.min(SHARED_REPORT_MAX_TTL_DAYS, Math.floor(args.expires_in_days))) : SHARED_REPORT_MAX_TTL_DAYS;
@@ -5098,21 +5150,34 @@ export class GroundTruthMCP extends McpAgent<Env> {
       const monitor = payload.monitor ?? {};
       const result = payload.latest_result ?? {};
       const evidence = typeof result.evidence === "string" ? result.evidence : JSON.stringify(result.evidence ?? null, null, 2);
+      const oldReading = typeof result.old_value === "string" ? result.old_value : null;
+      const newReading = typeof result.new_value === "string" ? result.new_value : null;
+      const changeSummary = describeMonitorChange(oldReading, newReading);
+      const reading = parseMonitorBaseline(newReading ?? "");
+      const readingRows = reading && typeof reading === "object"
+        ? ([["Prices", "pricesFound"], ["Plans", "plansDetected"], ["Version", "version"], ["HTTP status", "status"]] as const)
+          .map(([label, key]) => [label, (reading as Record<string, unknown>)[key]] as const)
+          .filter(([, value]) => Array.isArray(value) ? value.length > 0 : value !== undefined && value !== null)
+          .map(([label, value]) => `<tr><th>${label}</th><td>${escapeHtml(Array.isArray(value) ? value.join(", ") : String(value))}</td></tr>`)
+          .join("")
+        : "";
+      const watchParams = new URLSearchParams({ ref: report.id, type: String(monitor.target_type ?? "pricing_page"), target: String(monitor.target_value ?? "") });
       const statusColor = result.status === "changed" ? "#b54708" : result.status === "error" ? "#b42318" : "#027a48";
       return new Response(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta property="og:title" content="${escapeHtml(String(payload.title ?? report.title))}"><meta property="og:description" content="Shared evidence from Ground Truth monitor ${escapeHtml(String(monitor.name ?? ""))}"><meta property="og:type" content="article"><title>${escapeHtml(String(payload.title ?? report.title))}</title>
-<style>body{font-family:ui-sans-serif,system-ui,sans-serif;max-width:820px;margin:0 auto;padding:32px;color:#172033;background:#f7f9fc}main{background:#fff;border:1px solid #dbe3ef;border-radius:16px;padding:28px;box-shadow:0 8px 30px #17203312}h1{margin:0 0 8px;font-size:28px}h2{margin-top:28px;font-size:17px}p{line-height:1.55}.meta{color:#536173;font-size:14px}.status{display:inline-block;color:#fff;background:${statusColor};border-radius:999px;padding:6px 12px;font-weight:700}.evidence{white-space:pre-wrap;background:#f4f7fb;border-radius:10px;padding:16px;overflow:auto;font-size:13px}a{color:#175cd3}</style></head>
+<style>body{font-family:ui-sans-serif,system-ui,sans-serif;max-width:820px;margin:0 auto;padding:32px;color:#172033;background:#f7f9fc}main{background:#fff;border:1px solid #dbe3ef;border-radius:16px;padding:28px;box-shadow:0 8px 30px #17203312}h1{margin:0 0 8px;font-size:28px}h2{margin-top:28px;font-size:17px}p{line-height:1.55}.meta{color:#536173;font-size:14px}.status{display:inline-block;color:#fff;background:${statusColor};border-radius:999px;padding:6px 12px;font-weight:700}.evidence{white-space:pre-wrap;background:#f4f7fb;border-radius:10px;padding:16px;overflow:auto;font-size:13px}table{border-collapse:collapse;width:100%}th,td{text-align:left;vertical-align:top;padding:9px 12px 9px 0;border-bottom:1px solid #e6ebf3;font-size:14px}th{width:110px;color:#536173}summary{cursor:pointer;margin-top:24px;color:#536173}a{color:#175cd3}.cta{display:inline-block;background:#172033;color:#fff;text-decoration:none;font-weight:700;border-radius:10px;padding:12px 18px}</style></head>
 <body><main><p class="meta">Shared Ground Truth evidence report</p><h1>${escapeHtml(String(payload.title ?? report.title))}</h1>
 <p><span class="status">${escapeHtml(String(result.status ?? "unknown").toUpperCase())}</span> ${result.changed ? "A change was detected." : "No change was detected."}</p>
 <h2>Monitored source</h2><p><strong>${escapeHtml(String(monitor.name ?? "Unnamed monitor"))}</strong><br>${escapeHtml(String(monitor.target_type ?? "source"))}: ${escapeHtml(String(monitor.target_value ?? ""))}</p>
-<h2>Latest result</h2><p>Observed at ${escapeHtml(String(result.run_at ?? "unknown"))}. Confidence: ${escapeHtml(String(result.confidence ?? "not reported"))}</p>
-${result.old_value || result.new_value ? `<h2>Observed values</h2><p><strong>Previous:</strong> ${escapeHtml(String(result.old_value ?? "none"))}<br><strong>Current:</strong> ${escapeHtml(String(result.new_value ?? "none"))}</p>` : ""}
-${evidence && evidence !== "null" ? `<h2>Evidence</h2><div class="evidence">${escapeHtml(evidence)}</div>` : ""}
+<h2>Result</h2><p>Observed at ${escapeHtml(String(result.run_at ?? "unknown"))}. Confidence: ${escapeHtml(String(result.confidence ?? "not reported"))}</p>
+${changeSummary.length > 0 ? `<h2>What changed</h2><ul>${changeSummary.map(line => `<li>${escapeHtml(line)}</li>`).join("")}</ul>` : ""}
+${readingRows ? `<h2>What the page said</h2><table>${readingRows}</table>` : ""}
+<details><summary>Raw evidence</summary><div class="evidence">${escapeHtml(JSON.stringify({ previous: result.old_value ?? null, current: result.new_value ?? null, sources: evidence }, null, 2))}</div></details>
 ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String(result.error_details))}</p>` : ""}
 <p class="meta">Created ${escapeHtml(String(payload.shared_at ?? ""))}. Expires ${escapeHtml(String(payload.expires_at ?? new Date(report.expires_at).toISOString()))}.</p>
 <p><button id="share" type="button">Share this report</button> <button id="copy" type="button">Copy link</button></p>
-<p><a href="${PUBLIC_APP_ORIGIN}/?ref=${encodeURIComponent(report.id)}">Run your own free preflight</a> · <a href="${PUBLIC_APP_ORIGIN}/pricing?ref=${encodeURIComponent(report.id)}">Get monitoring access</a></p>
-<p class="meta">To preserve referral attribution in an MCP client, add this header to the first request:</p><div class="evidence">X-Ground-Truth-Referral: ${escapeHtml(report.id)}</div>
+<p><a class="cta" href="${escapeHtml(`${PUBLIC_APP_ORIGIN}/watch?${watchParams}`)}">Watch this page free</a></p>
+<p class="meta">Ground Truth checks a public page on a schedule and tells you what changed. Three monitors are free, with no card or signup.</p>
 <script>const link=location.href;document.getElementById('copy').onclick=()=>navigator.clipboard?.writeText(link);document.getElementById('share').onclick=()=>navigator.share?navigator.share({title:document.title,url:link}):navigator.clipboard?.writeText(link);</script>
 </main></body></html>`, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=300" } });
     } catch (e) {
@@ -5296,6 +5361,8 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
       const byKind = sql<{ kind: string; count: number }>`SELECT kind, COUNT(*) as count FROM traffic_log WHERE kind IS NOT NULL GROUP BY kind`;
       const byPath = sql<{ path: string; count: number }>`SELECT path, COUNT(*) as count FROM traffic_log WHERE path IS NOT NULL GROUP BY path ORDER BY count DESC LIMIT 20`;
       const totalTraffic = sql<{ count: number }>`SELECT COUNT(*) as count FROM traffic_log`;
+      const compareRows = sql<{ kind: string; source: string | null; visitors: number; events: number }>`SELECT kind, source, COUNT(DISTINCT client_hash) as visitors, COUNT(*) as events FROM traffic_log WHERE ts >= ${cutoff30} AND kind GLOB 'compare_*' AND lower(coalesce(user_agent, '')) NOT LIKE '%bot%' AND lower(coalesce(user_agent, '')) NOT LIKE '%crawl%' AND lower(coalesce(user_agent, '')) NOT LIKE '%spider%' AND lower(coalesce(user_agent, '')) NOT LIKE '%curl%' GROUP BY kind, source`;
+      const compareTotals = sql<{ kind: string; visitors: number }>`SELECT kind, COUNT(DISTINCT client_hash) as visitors FROM traffic_log WHERE ts >= ${cutoff30} AND kind GLOB 'compare_*' AND lower(coalesce(user_agent, '')) NOT LIKE '%bot%' AND lower(coalesce(user_agent, '')) NOT LIKE '%crawl%' AND lower(coalesce(user_agent, '')) NOT LIKE '%spider%' AND lower(coalesce(user_agent, '')) NOT LIKE '%curl%' GROUP BY kind`;
       const rollingRows = sql<{
         event_name: string;
         tool: string | null;
@@ -5394,6 +5461,11 @@ ${result.error_details ? `<p><strong>Check details:</strong> ${escapeHtml(String
           firstPaidCallUsersLast30Days: rollingMetrics.last30Days.firstPaidCallUsers,
           conversionToFirstPaidCallLast30Days: rollingMetrics.last30Days.conversionToFirstPaidCall,
           usageByToolLast30Days: rollingMetrics.last30Days.byTool,
+        },
+        // Distinct visitors per step over 30 days, without crawlers or our own tests.
+        compareTestLast30Days: {
+          visitorsByStep: Object.fromEntries(COMPARE_FUNNEL_EVENTS.map(kind => [kind, compareTotals.find(row => row.kind === kind)?.visitors ?? 0])),
+          bySource: compareRows,
         },
         rolling: rollingMetrics,
         definitions: {
@@ -5537,7 +5609,7 @@ export default {
       paymentMethod?: string | null;
       status?: string | null;
     } = {}): Promise<void> => {
-      if (request.headers.get("X-Ground-Truth-Test") === "true" || isSyntheticMcpClientIdentifier(context.mcpClientId)) {
+      if (isTestTraffic(request) || isSyntheticMcpClientIdentifier(context.mcpClientId)) {
         return Promise.resolve();
       }
       try {
@@ -5591,7 +5663,7 @@ export default {
     ): Promise<void> => {
       const normalizedEventName = normalizeAnalyticsEventName(eventName);
       if (tool && isSyntheticToolName(tool)) return Promise.resolve();
-      if (request.headers.get("X-Ground-Truth-Test") === "true" || isSyntheticMcpClientIdentifier(context.mcpClientId)) return Promise.resolve();
+      if (isTestTraffic(request) || isSyntheticMcpClientIdentifier(context.mcpClientId)) return Promise.resolve();
       if (!tool && normalizedEventName !== "mcp_connection") return Promise.resolve();
       try {
         const id = env.MCP_OBJECT.idFromName("ground-truth");
@@ -6308,6 +6380,8 @@ export default {
 
     if (url.pathname === "/watch" && request.method === "GET") {
       queueTrafficLog("watch_dashboard_view", { tier: "free_monitor", status: "success" });
+      const referralCode = normalizeReferralCode(url.searchParams.get("ref"));
+      if (referralCode) queueTrafficLog("referral_landing", { eventKey: referralCode, status: "success" });
       return new Response(getWatchDashboardHtml(), {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
@@ -6355,7 +6429,7 @@ form.onsubmit=async function(event){event.preventDefault();submit.disabled=true;
       const pricingCards = PAID_PLAN_ORDER.map((planId: PaidPlanId) => {
         const p = PAID_PLANS[planId];
         const popularBadge = p.highlight
-          ? `<div class="badge">Most Popular</div>`
+          ? `<div class="badge">Best for teams</div>`
           : "";
         const cardClass = p.highlight ? "plan plan-highlight" : "plan";
         const btnClass = p.highlight ? "btn btn-primary" : "btn btn-outline";
@@ -6390,8 +6464,7 @@ form.onsubmit=async function(event){event.preventDefault();submit.disabled=true;
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Ground Truth - Pricing</title>
-  <meta name="description" content="Start with three persistent competitor monitors free. Upgrade self-serve for hourly checks, more sources, and higher evidence-run limits.">
+  ${pageMeta({ title: "Ground Truth pricing: 3 monitors free, then from $9 a month", description: "Watch three competitor pages free. Paid plans add hourly checks, more sources, and research tools, and keep the same monitors and evidence.", path: "/pricing" })}
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
@@ -6542,9 +6615,8 @@ form.onsubmit=async function(event){event.preventDefault();submit.disabled=true;
 <body>
   <div class="page">
     <div class="hero">
-      <div class="eyebrow">Start free · Upgrade in place</div>
-      <h1>Three live monitors before you pay.</h1>
-      <p class="sub">Track competitor pricing, packaging, APIs, or claims without a card or sales call. Upgrade the same workspace when your team needs hourly checks and more sources.</p>
+      <h1>Watch three pages free. Pay when you need more.</h1>
+      <p class="sub">Paid plans add hourly checks, more sources, and the research tools. Upgrading keeps your monitors and their history.</p>
     </div>
 
     <div class="plans">
@@ -6563,7 +6635,8 @@ form.onsubmit=async function(event){event.preventDefault();submit.disabled=true;
           <li><strong>inspect_security_headers</strong></li>
           <li><strong>preflight_endpoint</strong></li>
           <li><strong>list_resources</strong> (no quota)</li>
-          <li><strong>verify_claim</strong> (5 calls/mo)</li>
+          <li><strong>check_pricing</strong> (${FREE_TRIAL_LIMITS.check_pricing} calls/mo)</li>
+          <li><strong>verify_claim</strong> (${FREE_TRIAL_LIMITS.verify_claim} calls/mo)</li>
           <li>No card or signup form</li>
         </ul>
         <a href="/watch" class="btn btn-outline">Start Free</a>
@@ -6571,20 +6644,18 @@ form.onsubmit=async function(event){event.preventDefault();submit.disabled=true;
 ${pricingCards}
     </div>
 
-    <div class="note">
-      <strong>Product-led path:</strong> Create three free persistent monitors in the <a href="/watch">watch dashboard</a>, see the first evidence immediately, and upgrade that same workspace only when usage demands it. x402 remains available for autonomous one-off paid research.
-    </div>
+    <p class="note" id="workspace-note" role="status" hidden></p>
 
     <div class="faq">
       <h2>Questions</h2>
       <dl>
         <div class="faq-item">
           <dt>What is Ground Truth?</dt>
-          <dd>Ground Truth preflights unfamiliar APIs, URLs, and claims before an agent trusts or acts on them. It returns observable evidence and a PASS, WARN, or FAIL decision signal.</dd>
+          <dd>It watches public pages, such as a competitor's pricing, and tells you what changed. Use it in the browser or connect it to an AI agent.</dd>
         </div>
         <div class="faq-item">
           <dt>What is MCP?</dt>
-          <dd>Model Context Protocol is the standard that lets AI apps call external tools. Ground Truth plugs into Claude Desktop, Cursor, and other MCP clients so your agent can verify before it acts.</dd>
+          <dd>Model Context Protocol is the standard that lets AI apps call external tools. Ground Truth works with Claude, Cursor, VS Code, and other MCP clients. <a href="/connect">See the setup steps</a>.</dd>
         </div>
         <div class="faq-item">
           <dt>Do I need an API key or account?</dt>
@@ -6603,9 +6674,26 @@ ${pricingCards}
 
     <div class="footer">
       <p>Questions? <a href="mailto:anishdasmail@gmail.com">anishdasmail@gmail.com</a></p>
-      <p style="margin-top: 8px;"><a href="/">&larr; Home</a></p>
+      <p style="margin-top: 8px;"><a href="/">Home</a> · <a href="/watch">Watchlist</a> · <a href="/connect">Connect an agent</a> · <a href="/privacy">Privacy</a></p>
     </div>
   </div>
+  <script>
+  // Buying here must upgrade the watchlist saved in this browser, not open a second one.
+  (function(){
+    var key=null,note=document.getElementById("workspace-note");
+    try{key=localStorage.getItem("ground_truth_watch_key")}catch(error){}
+    if(key&&key.indexOf("gt_free_")!==0)key=null;
+    if(key){note.hidden=false;note.textContent="Your plan will apply to the watchlist saved in this browser. Its monitors and history stay in place."}
+    document.querySelectorAll('form[action^="/api/checkout"]').forEach(function(form){form.addEventListener("submit",async function(event){
+      event.preventDefault();var button=form.querySelector("button");button.disabled=true;
+      try{
+        var response=await fetch(form.getAttribute("action"),{method:"POST",headers:key?{"Accept":"application/json","X-Ground-Truth-Key":key}:{"Accept":"application/json"}}),data=await response.json();
+        if(!response.ok||!data.checkoutUrl)throw new Error(data.message||data.details||"Checkout could not start. Try again.");
+        location.href=data.checkoutUrl;
+      }catch(error){note.hidden=false;note.textContent=error.message;note.scrollIntoView({block:"center"});button.disabled=false}
+    })});
+  })();
+  </script>
 </body>
 </html>`,
         { headers: { "Content-Type": "text/html" } }
@@ -6636,6 +6724,10 @@ ${pricingCards}
               ? "Annual checkout for this plan is not configured on this deployment yet. Please choose monthly or try again later."
               : "Checkout for this plan is temporarily unavailable. Please try again later.",
           );
+        }
+        if (!canTakePayments(stripe, url.hostname)) {
+          await queueTrafficLog("checkout_failed", { eventKey: checkoutRequestId, status: "test_key" });
+          return jsonError(503, "checkout_not_open", "Paid plans aren't open yet, and you haven't been charged. Your free monitors keep working.");
         }
         const quota = plan.monthlyQuota;
         const watchKey = request.headers.get("X-Ground-Truth-Key")?.trim() || request.headers.get("X-API-Key")?.trim();
@@ -6835,9 +6927,9 @@ ${pricingCards}
 </head>
 <body>
   <div class="container">
-    <div class="success-icon">🎉</div>
-    <h1>${planName} Plan Active</h1>
-    <p class="lead">Use this key immediately to create your first persistent monitor, run it once, and generate evidence your agent can reuse.</p>
+    <h1>Your ${planName} plan is active</h1>
+    <p class="lead">You can now watch ${purchasedMonitorLimit} sources, with hourly checks. Save the key below: it opens this watchlist on any device.</p>
+    <p style="margin-top: 22px;"><a href="/watch" style="display: inline-block; background: #4c5fd0; color: #fff; text-decoration: none; font-weight: 700; padding: 13px 22px; border-radius: 8px;">Open your watchlist</a> <a href="/connect?workspace=1" style="display: inline-block; color: #4c5fd0; font-weight: 600; padding: 13px 14px;">Connect an agent</a></p>
     
     <div class="api-key-box" id="apiKeyBox">
       ${apiKey}
@@ -6903,6 +6995,12 @@ curl -X POST https://ground-truth-mcp.anishdasmail.workers.dev/mcp \\
   </div>
   
   <script>
+    // Without this, the dashboard would open a new free workspace after payment.
+    try {
+      if (!localStorage.getItem('ground_truth_watch_key')) {
+        localStorage.setItem('ground_truth_watch_key', document.getElementById('apiKeyBox').textContent.trim());
+      }
+    } catch (error) { /* storage blocked: the key is still shown above */ }
     function copyApiKey() {
       const apiKey = document.getElementById('apiKeyBox').textContent.trim();
       navigator.clipboard.writeText(apiKey).then(() => {
@@ -7137,11 +7235,99 @@ curl -X POST https://ground-truth-mcp.anishdasmail.workers.dev/mcp \\
       const referralCode = normalizeReferralCode(url.searchParams.get("ref"));
       queueTrafficLog("homepage_view", { eventKey: referralCode });
       if (referralCode) queueTrafficLog("referral_landing", { eventKey: referralCode, status: "success" });
+      return new Response(getHomepageHtml(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    if (url.pathname === "/connect" && request.method === "GET") {
+      queueTrafficLog("connect_view");
+      return new Response(getConnectPageHtml(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    if (url.pathname === "/privacy" && request.method === "GET") {
+      return new Response(getPrivacyPageHtml(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    // ───────────────────────────────────────────────
+    // Pricing comparison (demand test: see COMPARE_FUNNEL_EVENTS in /stats)
+    // ───────────────────────────────────────────────
+    const readComparePage = async (pageUrl: string, name: string): Promise<CompareReading> => {
+      try {
+        const stub = env.MCP_OBJECT.get(env.MCP_OBJECT.idFromName("ground-truth"));
+        const response = await stub.fetch(new Request("https://internal/preview-monitor", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ target_type: "pricing_page", target_value: pageUrl }),
+          signal: AbortSignal.timeout(COMPARE_PAGE_TIMEOUT_MS),
+        }));
+        return toCompareReading(pageUrl, name, await response.json() as Record<string, unknown>);
+      } catch {
+        return toCompareReading(pageUrl, name, null);
+      }
+    };
+
+    if (url.pathname === "/compare" && request.method === "GET") {
+      queueTrafficLog("compare_view");
+      return new Response(getComparePageHtml(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    if (url.pathname.startsWith("/compare/") && request.method === "GET") {
+      const slug = url.pathname.slice("/compare/".length);
+      const topic = Object.hasOwn(COMPARE_TOPICS, slug) ? COMPARE_TOPICS[slug] : null;
+      if (!topic) return Response.redirect(`${url.origin}/compare`, 302);
+      queueTrafficLog("compare_view");
+      const cacheKey = `compare:topic:v1:${slug}`;
+      let snapshot = await env.API_KEYS.get(cacheKey, "json") as { checkedAt: string; readings: CompareReading[] } | null;
+      if (!snapshot) {
+        snapshot = { checkedAt: new Date().toISOString(), readings: await Promise.all(topic.pages.map(page => readComparePage(page.url, page.name))) };
+        // A page that failed is retried soon; a complete reading is kept for half a day.
+        const complete = snapshot.readings.every(reading => !reading.error);
+        ctx.waitUntil(env.API_KEYS.put(cacheKey, JSON.stringify(snapshot), { expirationTtl: complete ? 12 * 60 * 60 : 15 * 60 }).catch(() => undefined));
+      }
+      return new Response(getCompareTopicHtml(slug, snapshot.readings, snapshot.checkedAt, url.searchParams.get("utm_source")), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+
+    if (url.pathname === "/api/compare" && request.method === "POST") {
+      const bodyText = await request.text();
+      if (bodyText.length > 8_000) return jsonError(413, "compare_too_large", "Those addresses are too long to compare.");
+      let input: { pages?: unknown; utm_source?: unknown } | null;
+      try {
+        input = JSON.parse(bodyText) as { pages?: unknown; utm_source?: unknown } | null;
+      } catch {
+        return jsonError(400, "invalid_compare", "Send a JSON body with a pages list.");
+      }
+      const pages = parseComparePages(input?.pages);
+      if (typeof pages === "string") return jsonError(400, "invalid_compare", pages);
+      const client = getAnonymousClientSource(request);
+      const month = getCurrentUsageMonth();
+      const subjectId = await sha256Hex(`${client.type}:${client.value}`);
+      const usageKey = getUsageStorageKey("free", month, subjectId);
+      const usage = await checkUsageLimit(env.API_KEYS, usageKey, FREE_MONTHLY_LIMIT);
+      if (!usage.allowed) return jsonError(429, "quota_exceeded", `You've used this month's ${FREE_MONTHLY_LIMIT} free checks. Your watchlist still works.`);
+      await incrementUsage(env.API_KEYS, usageKey, "free", subjectId, month, "compare_page");
+      const readings = await Promise.all(pages.map(page => readComparePage(page, hostName(page))));
+      const readable = readings.filter(reading => !reading.error).length;
+      queueTrafficLog("compare_completed", { status: readable >= COMPARE_MIN_PAGES ? "success" : "failed" });
+      const checkedAt = new Date().toISOString();
+      const utmSource = typeof input?.utm_source === "string" ? input.utm_source.slice(0, 40) : null;
+      return jsonResponse({ checkedAt, readings, html: renderComparison(readings, checkedAt, utmSource) });
+    }
+
+    if (url.pathname === "/api/event" && request.method === "POST") {
+      const event = await request.json().catch(() => null) as { name?: unknown } | null;
+      const name = COMPARE_CLIENT_EVENTS.find(candidate => candidate === event?.name);
+      if (!name) return jsonError(400, "unknown_event", "This event isn't recorded.");
+      queueTrafficLog(name);
+      return new Response(null, { status: 204 });
+    }
+
+    // Retired: the markup below is unreachable and can be deleted.
+    if (url.pathname === "/previous-home") {
+      return jsonError(404, "not_found", "Not found.");
       return new Response(
         `<!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta name="base:app_id" content="69956c02e0d5d2cf831b5fc8" />
+  <meta name="robots" content="noindex">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Ground Truth — Competitive Change Evidence</title>

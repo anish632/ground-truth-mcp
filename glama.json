@@ -3,8 +3,12 @@
   "maintainers": [
     "anish632"
   ],
-  "categories": ["verification", "business-intelligence", "research"],
+  "categories": ["business-intelligence", "research", "verification"],
   "keywords": [
+    "competitor-pricing",
+    "price-monitoring",
+    "competitive-intelligence",
+    "saas-pricing",
     "endpoint-checking",
     "verification",
     "fact-checking",
@@ -16,12 +20,12 @@
     "monitors",
     "change-detection"
   ],
-  "description": "Competitive change evidence for B2B SaaS teams and agents. Track pricing, packaging, APIs, and public claims with three persistent daily monitors free.",
+  "description": "Compare competitor pricing pages and get told what changed. Three daily monitors free, no signup.",
   "quickStart": {
     "tool": "preview_monitor",
     "example": {
       "target_type": "pricing_page",
-      "target_value": "https://stripe.com/pricing"
+      "target_value": "https://linear.app/pricing"
     },
     "description": "Use preview_monitor for a live baseline, then create a free watch key at /watch to persist up to three daily or weekly monitors before upgrading."
   }

@@ -1,96 +1,78 @@
 # Ground Truth MCP
 
-Ground Truth gives B2B SaaS teams and their agents evidence-backed competitive change signals. Track competitor pricing, packaging, product pages, APIs, packages, and public claims before a stale assumption reaches a customer or roadmap.
+See what competitors charge, and know when it changes. Ground Truth reads public pricing pages, puts them in one table, and checks them again on a schedule. Use it in the browser or as a remote MCP server for Claude, Cursor, VS Code, and other agents.
 
-Create [three persistent monitors free](https://ground-truth-mcp.anishdasmail.workers.dev/watch)—no card, signup form, demo, or sales call. Daily and weekly checks, evidence history, webhooks, and share links are included. Upgrade the same recovery key when you need hourly checks, more sources, or higher run volume.
+- **[Compare pricing pages](https://ground-truth-mcp.anishdasmail.workers.dev/compare?utm_source=github):** paste two to five and get one shareable table. No signup.
+- **[Watch pages for changes](https://ground-truth-mcp.anishdasmail.workers.dev/watch?utm_source=github):** three daily or weekly monitors free, with no card or signup form.
+- **[Connect an agent](https://ground-truth-mcp.anishdasmail.workers.dev/connect?utm_source=github):** setup steps for each client.
 
-## The workflow
+Finished comparisons: [project management](https://ground-truth-mcp.anishdasmail.workers.dev/compare/project-management?utm_source=github), [help desk](https://ground-truth-mcp.anishdasmail.workers.dev/compare/help-desk?utm_source=github), [email APIs](https://ground-truth-mcp.anishdasmail.workers.dev/compare/email-api?utm_source=github), [managed databases](https://ground-truth-mcp.anishdasmail.workers.dev/compare/managed-database?utm_source=github).
 
-```text
-Agent discovers an external resource
-        ↓
-Ground Truth checks availability, response behavior, headers, or evidence
-        ↓
-PASS / WARN / FAIL plus structured evidence
-        ↓
-Agent proceeds, pauses for review, or stops
+## Connect an agent
+
+Claude Code:
+
+```bash
+claude mcp add --transport http ground-truth https://ground-truth-mcp.anishdasmail.workers.dev/mcp
 ```
 
-The product is a live evidence check, not a security guarantee or a replacement for authenticated testing.
+Claude on web and desktop: open **Settings > Connectors > Add custom connector** and paste `https://ground-truth-mcp.anishdasmail.workers.dev/mcp`. Remote servers don't work through `claude_desktop_config.json`.
 
-## Quick start in the browser
-
-Open the [watch dashboard](https://ground-truth-mcp.anishdasmail.workers.dev/watch), paste a competitor pricing or product URL, and create a monitor. Ground Truth captures the first baseline immediately and schedules the next check. The private recovery key stays in browser storage; copy it to restore the same workspace elsewhere or connect it to MCP.
-
-## Quick start with an agent
-
-Add the remote MCP server:
+Cursor, in `.cursor/mcp.json`:
 
 ```json
 {
   "mcpServers": {
-    "ground-truth": {
-      "url": "https://ground-truth-mcp.anishdasmail.workers.dev/mcp"
-    }
+    "ground-truth": { "url": "https://ground-truth-mcp.anishdasmail.workers.dev/mcp" }
   }
 }
 ```
 
-Then ask your agent:
-
-> Use `preview_monitor` with `target_type=pricing_page` and `target_value=https://stripe.com/pricing`. Show the baseline and recommended schedule. If it is useful, tell me how to create a free persistent monitor before suggesting a paid plan.
-
-Example result shape:
+VS Code, in `.vscode/mcp.json`:
 
 ```json
 {
-  "status": "baseline_ready",
-  "target_type": "pricing_page",
-  "recommended_schedule": "daily",
-  "persistence": "preview_only",
-  "upgrade_tool": "create_monitor"
+  "servers": {
+    "ground-truth": { "type": "http", "url": "https://ground-truth-mcp.anishdasmail.workers.dev/mcp" }
+  }
 }
 ```
 
-`PASS` means the observed checks succeeded. `WARN` means the agent should inspect uncertainty such as redirects, authentication, rate limits, HTTP, or missing headers. `FAIL` means the resource was unavailable or returned a response that should stop the workflow. These verdicts describe observed behavior; they do not prove that a resource is safe, trustworthy, or correct.
+Then ask:
 
-## Primary tools
+> Use Ground Truth to read linear.app/pricing. Show me the prices and plans, then watch it daily for free.
 
-- `create_monitor` — persist a source with a free watch key. Free workspaces include three daily or weekly monitors; paid workspaces add hourly schedules and higher limits.
-- `preview_monitor` — capture a no-key baseline for a pricing page, endpoint, package, vendor claim, or keyword watch.
-- `check_endpoint` — preflight an unfamiliar public URL/API and inspect status, content type, timing, redirects, auth, rate limits, and a short response sample.
-- `inspect_security_headers` — inspect common HTTP security headers and identify missing or weak configuration signals.
-- `preflight_endpoint` — run both checks and receive one combined verdict.
-- `verify_claim` — check supplied evidence URLs for supplied keywords before repeating a claim. It does not perform open-ended search or semantic contradiction analysis.
+## What it can and can't read
 
-Additional tools cover pricing, package markets, competitor comparisons, hypotheses, compliance signals, saved monitors, and change reports. Use them when the workflow needs those specific live sources; the preflight tools are the default starting point.
+Ground Truth reads pages as the server sends them. It lists the prices it finds without matching each one to a plan, and the list can include add-ons and usage rates. It can't read prices that load only through JavaScript, sit behind a login, or belong to sites that refuse automated reading.
 
-## Billing
+Changes are judged on visible prices, plan names, and free offers. Redesigns and script updates don't count.
 
-Free browser workspaces include:
+## Main tools
 
-- 3 persistent active monitors
-- Daily or weekly schedules
-- Evidence history, change reports, webhook alerts, and read-only share links
-- 100 monitor actions per calendar month
-- A private `gt_free_...` recovery key created without a card or signup form
+- `preview_monitor`: read a pricing page, endpoint, package, public claim, or keyword watch now. No key.
+- `create_monitor`: keep watching it. Without a key, this creates a free workspace for the session.
+- `run_monitor_now`, `get_monitor_result`, `generate_change_report`, `create_share_link`: check again, see history, report, and share.
+- `check_pricing`: prices and plan names on one page. Five free calls a month.
+- `verify_claim`: check evidence URLs you supply for the keywords you supply. It doesn't search the web or judge meaning. Five free calls a month.
+- `check_endpoint`, `inspect_security_headers`, `preflight_endpoint`: check a URL or API before relying on it. `PASS`, `WARN`, and `FAIL` describe what was observed, not whether a resource is safe.
 
-The no-key MCP path also includes:
+Paid plans add `compare_pricing_pages`, `compare_competitors`, `estimate_market`, `test_hypothesis`, and `assess_compliance_posture`.
 
-- `preview_monitor`, `check_endpoint`, `inspect_security_headers`, and `preflight_endpoint`
-- 100 requests per calendar month
-- `check_pricing` and `verify_claim` each have a separate 5-call monthly free allowance
-- `list_resources` is available for discovery
+## Plans
 
-Calling `create_monitor` without a key creates a free watch key for that MCP session and returns it; later monitor tools in the session use it automatically.
+| Plan | Price | Monitors | Schedule | Runs a month |
+|---|---|---|---|---|
+| Free | $0 | 3 | Daily or weekly | 100 actions |
+| Monitor | $9/month | 10 | Up to hourly | 5,000 |
+| Team | $29/month | 40 | Up to hourly | 25,000 |
+| Scale | $99/month | 150 | Up to hourly | 100,000 |
 
-When a call needs a key, payment, or more quota, the server returns an MCP tool error (`isError: true`) whose text gives the next step: the free watch key, the upgrade link, or how to attach a key. It does not return an HTTP 401/402/429, so the agent can show those steps to the user.
+Upgrading keeps the same key, monitors, and history. [Compare plans](https://ground-truth-mcp.anishdasmail.workers.dev/pricing?utm_source=github).
 
-Self-serve paid plans start at **$9/month** for 10 active monitors and 5,000 evidence runs. The $29 Team plan includes 40 monitors and 25,000 runs; the $99 Scale plan includes 150 monitors and 100,000 runs. Every paid tier adds hourly checks and all paid research tools. Upgrading from the dashboard preserves the same key, monitors, and evidence. Send the key as `X-API-Key`. Clients that only accept a server URL can use `https://ground-truth-mcp.anishdasmail.workers.dev/mcp?key=YOUR_KEY` instead; the dashboard's **Copy MCP URL** button copies it. That URL contains your private key, so keep it out of shared configs.
+Send your key as `X-API-Key`. Clients that accept only a URL can use `https://ground-truth-mcp.anishdasmail.workers.dev/mcp?key=YOUR_KEY`; that URL contains your private key, so keep it out of shared configs.
 
-Compatible agents can also use x402 per-call payments for paid tools. The separate xpay deployment is available for clients that need a proxy around pay-per-call access.
-
-Pricing: <https://ground-truth-mcp.anishdasmail.workers.dev/pricing>
+When a call needs a key or more quota, the server returns an MCP tool error (`isError: true`) whose text gives the next step.
 
 ## Direct MCP workflow
 
@@ -133,7 +115,7 @@ npm test
 npm run build
 ```
 
-Production deployment uses Cloudflare Workers, account-sharded Durable Objects for persistent monitors and schedules, and KV-backed entitlements/billing. See [SETUP.md](SETUP.md) for deployment, Stripe, x402, and webhook configuration.
+Production deployment uses Cloudflare Workers, account-sharded Durable Objects for persistent monitors and schedules, and KV-backed entitlements/billing. See [SETUP.md](SETUP.md) for deployment, Stripe, and webhook configuration.
 
 Live service: <https://ground-truth-mcp.anishdasmail.workers.dev>
 
